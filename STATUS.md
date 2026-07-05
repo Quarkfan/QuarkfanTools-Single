@@ -1,13 +1,14 @@
 # 当前状态
 
-最后更新：2026-07-04
+最后更新：2026-07-05
 
 ## 当前基线
 
 - 产品版本：`2.2.6`
-- Git 分支：当前工作分支 `codex/2.0.0-stabilize`，远端 `main` 已同步到同一提交
-- 远端：`git@github.com:Quarkfan/QuarkFanTools.git`
-- 远端分支：`main` 与 `codex/2.0.0-stabilize` 指向 2.0 最新接续提交；1.x 系列已封版，后续只作为历史兼容样本，不再作为同步目标
+- 仓库定位：单机版独立项目，父项目 `QuarkfanTools` 通过 submodule 引用；单机版开发、测试、打包和发版均在本仓库内完成
+- 当前分支：`main`
+- 远端：`git@github.com:Quarkfan/QuarkfanTools-Single.git`
+- 历史分支：1.x 系列已封版，后续只作为历史兼容样本，不再作为同步目标
 - 运行平台：后续发布和验证默认只面向 macOS Apple Silicon / arm64；Intel x64 只作为历史版本兼容样本
 - Agent 内核：`@anthropic-ai/claude-agent-sdk`
 - 当前阶段：2.2.6 arm64 测试安装包已形成并校验；本版补充远端授权门禁、Bot 级“上下文免艾特回复 Beta”开关、飞书历史消息补处理 Beta、Skill 导入冲突解决、Agent 内核与飞书 CLI 升级、默认 Playwright MCP、多 MODEL PROVIDER 与使用策略、一键导出排障包、飞书群聊类型保守归一化、定时任务可观测性与复杂弹窗文字对齐修复，以及更严格的受控飞书文件缓存拦截。2.2.5 arm64 测试安装包已形成并校验，聚焦长内容弹窗滚动边界修复、Bot 编辑弹窗新增定时任务草稿无反馈修复，以及运行台、配置、Skill 市场、能力治理、存储管理和定时任务中心的页内标签组织。每 Bot 隔离飞书事件订阅、Bot 专属 lark-cli HOME、启动可见日志、旧凭据 marker 迁移修复、定时任务版本合并治理、命令机制、定时任务、缓存、自定义应用、套件/Workflow、MCP 占位诊断、IM 连接器诊断、使用手册、建设中能力友好响应、浅色主题统一、MCP 新增草稿、应用图标恢复、内置模板、Bot Provider 动态配置、自定义应用/套件 Manifest 编辑器和能力页多层级导航已完成。接下来聚焦真实飞书端到端验证、签名公证和后续高级扩展，不再跟进 1.x 同步。

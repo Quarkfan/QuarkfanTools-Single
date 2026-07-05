@@ -6,7 +6,7 @@
 
 QuarkfanTools 是一个自包含的 macOS 多 IM Skill Agent。用户配置兼容 Claude Messages API 的模型和一个或多个机器人；当前正式开放飞书 Provider，应用通过飞书 IM Provider 监听消息，使用 Claude Agent SDK 在机器人隔离的会话 workspace 中匹配和执行获授权 Skills，再通过原消息平台回复。企业微信 Provider 的代码、配置兼容层和 CLI 参考缓存保留，但因官方能力限制，当前 UI 与运行时入口暂时封闭。
 
-当前版本 `2.2.6`。2.0 当前已进入远端 `main` 主线，工作分支为 `codex/2.0.0-stabilize`。当前状态、风险和下一步见 [`../STATUS.md`](../STATUS.md)。
+当前版本 `2.2.6`。单机版源码已经迁移为独立仓库 `git@github.com:Quarkfan/QuarkfanTools-Single.git`，父项目 `QuarkfanTools` 通过 submodule 引用本仓库；后续单机版开发、测试、打包和发版均在本仓库内完成。当前状态、风险和下一步见 [`../STATUS.md`](../STATUS.md)。
 
 1.x 系列分支已封版，后续只作为历史兼容样本，不再作为同步目标。后续发布和验证默认只考虑 arm64 / Apple Silicon；Intel x64 不再作为当前交付目标。接下来优先完成 2.0 需求：真实 IM 端到端、MCP 真实服务验证和发布签名/公证收口。命令机制、定时任务、缓存治理、自定义应用本地生命周期、升级兼容备份、套件/Workflow 首版、MCP HTTP/SSE 占位配置、IM 连接器诊断和场景化使用手册已进入完成态，后续主要按端到端清单验证。
 
@@ -15,6 +15,7 @@ QuarkfanTools 是一个自包含的 macOS 多 IM Skill Agent。用户配置兼�
 | 文档 | 用途 |
 | --- | --- |
 | [`../README.md`](../README.md) | 用户和开发者快速入口 |
+| [`../AGENTS.md`](../AGENTS.md) | 后续 AI/开发者协作约定、边界、文档责任和验证要求 |
 | [`../STATUS.md`](../STATUS.md) | 当前版本、已完成、风险、下一步、最近验证 |
 | [`PRD.md`](PRD.md) | 面向产品经理的产品定位、历史、功能全景、范围边界和路线 |
 | [`PRODUCT_HANDOFF.md`](PRODUCT_HANDOFF.md) | 产品接手交接信息、当前边界、历史结论、下一步决策问题和新会话指令 |
@@ -28,7 +29,6 @@ QuarkfanTools 是一个自包含的 macOS 多 IM Skill Agent。用户配置兼�
 | [`security.md`](security.md) | 安全边界、敏感信息、威胁和已知风险 |
 | [`decisions.md`](decisions.md) | 关键设计决策与理由 |
 | [`../CHANGELOG.md`](../CHANGELOG.md) | 应用版本变更历史 |
-| [`../CLAUDE.md`](../CLAUDE.md) | 后续 AI/开发者的协作和文档维护规则 |
 
 ## 代码地图
 

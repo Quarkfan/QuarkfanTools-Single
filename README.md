@@ -4,6 +4,8 @@ QuarkfanTools 是运行在 macOS 上的本地多 IM Skill Agent。安装包内�
 
 当前版本为 `2.2.6`。应用左下角显示当前版本，点击版本号可查看面向用户的更新记录。产品经理接手请先看 [`docs/PRODUCT_HANDOFF.md`](docs/PRODUCT_HANDOFF.md) 和 [`docs/PRD.md`](docs/PRD.md)；项目接续、需求、架构、运维和安全说明统一从 [`docs/AI.md`](docs/AI.md) 开始阅读。当前开发状态见 [`STATUS.md`](STATUS.md)，开发变更历史见 [`CHANGELOG.md`](CHANGELOG.md)。
 
+本仓库现在是单机版独立项目，可单独 clone、开发、测试、打包和发版；父项目 `QuarkfanTools` 只通过 submodule 引用本仓库。新 session 请先阅读 [`AGENTS.md`](AGENTS.md)、[`docs/AI.md`](docs/AI.md) 和 [`STATUS.md`](STATUS.md)，再进入相关代码。
+
 ## 核心能力
 
 - 后续发布默认提供 Apple Silicon / arm64 macOS 安装包；Intel x64 只作为历史版本兼容样本。
@@ -76,6 +78,15 @@ npm run pack:mac:arm64
 ```
 
 输出位于 `release/arm64/`。
+
+## 新 Session 接续
+
+1. 先读 [`AGENTS.md`](AGENTS.md)，确认协作边界、文档责任和验证要求。
+2. 再读 [`docs/AI.md`](docs/AI.md)，它是单机版接续入口和代码地图。
+3. 然后读 [`STATUS.md`](STATUS.md)，确认当前版本、已完成、风险、下一步和最近验证。
+4. 产品范围看 [`docs/requirements.md`](docs/requirements.md)、[`docs/PRD.md`](docs/PRD.md) 和 [`docs/PRODUCT_HANDOFF.md`](docs/PRODUCT_HANDOFF.md)。
+5. 实现前根据任务阅读 [`docs/architecture.md`](docs/architecture.md)、[`docs/operations.md`](docs/operations.md)、[`docs/security.md`](docs/security.md) 和 [`docs/decisions.md`](docs/decisions.md)。
+6. 涉及 MG 拆分时，同时阅读父项目的 `Message-Gateway/STATUS.md`、`Message-Gateway/docs/message-gateway.md` 和 `Message-Gateway/docs/implementation-blueprint.md`。
 
 ## 本机数据
 
