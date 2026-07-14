@@ -4,7 +4,7 @@ QuarkfanTools 是运行在 macOS 上的本地多 IM Skill Agent。安装包内�
 
 当前版本为 `2.2.6`。应用左下角显示当前版本，点击版本号可查看面向用户的更新记录。产品经理接手请先看 [`docs/PRODUCT_HANDOFF.md`](docs/PRODUCT_HANDOFF.md) 和 [`docs/PRD.md`](docs/PRD.md)；项目接续、需求、架构、运维和安全说明统一从 [`docs/AI.md`](docs/AI.md) 开始阅读。当前开发状态见 [`STATUS.md`](STATUS.md)，开发变更历史见 [`CHANGELOG.md`](CHANGELOG.md)。
 
-本仓库现在是单机版独立项目，可单独 clone、开发、测试、打包和发版；父项目 `QuarkfanTools` 只通过 submodule 引用本仓库。新 session 请先阅读 [`AGENTS.md`](AGENTS.md)、[`docs/AI.md`](docs/AI.md) 和 [`STATUS.md`](STATUS.md)，再进入相关代码。
+本仓库现在是单机版独立项目，可单独 clone、开发、测试、打包和发版；父项目 `QuarkfanTools` 只通过 submodule 引用本仓库。它承载 2.x 业务延续线，面向当前客户问题、当前功能完善、当前安装包发布和端到端验证。父项目中的多中心拆分是 3.0/5.0 长期平台化规划，不是本仓库当前开发的强依赖。新 session 请先阅读 [`AGENTS.md`](AGENTS.md)、[`docs/AI.md`](docs/AI.md) 和 [`STATUS.md`](STATUS.md)，再进入相关代码。
 
 ## 核心能力
 
@@ -86,7 +86,7 @@ npm run pack:mac:arm64
 3. 然后读 [`STATUS.md`](STATUS.md)，确认当前版本、已完成、风险、下一步和最近验证。
 4. 产品范围看 [`docs/requirements.md`](docs/requirements.md)、[`docs/PRD.md`](docs/PRD.md) 和 [`docs/PRODUCT_HANDOFF.md`](docs/PRODUCT_HANDOFF.md)。
 5. 实现前根据任务阅读 [`docs/architecture.md`](docs/architecture.md)、[`docs/operations.md`](docs/operations.md)、[`docs/security.md`](docs/security.md) 和 [`docs/decisions.md`](docs/decisions.md)。
-6. 涉及 MG 拆分时，同时阅读父项目的 `Message-Gateway/STATUS.md`、`Message-Gateway/docs/message-gateway.md` 和 `Message-Gateway/docs/implementation-blueprint.md`。
+6. 只有明确涉及 3.0/5.0 平台化抽象、迁移准备或跨模块蓝图对齐时，才阅读父项目的 MG / CH / MH / CR 等模块文档；普通 2.x 修复、发版和客户问题不应被这些远期设计强绑定。
 
 ## 本机数据
 
