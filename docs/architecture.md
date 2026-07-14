@@ -72,6 +72,8 @@ Runtime 只依赖 `electron/im-providers.ts` 的统一接口：事件流、回�
 
 打包时会通过 `scripts/prepare-arm64-wecom-cli.sh` 从官方 `@wecom/cli-darwin-arm64` 平台包准备 arm64 `runtime/wecom-cli/bin/wecom-cli`，并作为 Electron `extraResources` 进入 arm64 安装包。运行时代码在打包态使用 `resources/runtime/wecom-cli/bin/wecom-cli`，开发态可使用 `node_modules/.bin/wecom-cli` 或 Bot 配置的自定义 `cliPath`。当前发布目标只覆盖 Apple Silicon。
 
+视频处理运行时通过 `scripts/prepare-arm64-ffmpeg.sh` 准备 `runtime/ffmpeg/arm64/bin/ffmpeg` 和 `runtime/ffmpeg/arm64/bin/ffprobe`，并作为 Electron `extraResources` 进入 arm64 安装包。Claude Agent 环境会注入 `QFT_FFMPEG_BIN`、`QFT_FFPROBE_BIN` 和 `QFT_FFMPEG_RUNTIME_DIR`，内置 `video-tools` Skill 只依赖这些内嵌二进制，普通用户不需要预装 ffmpeg。
+
 飞书 CLI 采用可升级的本机优先解析。运行时先使用 Bot 显式配置的 `cliPath`，其次扫描当前进程 `PATH`、`/opt/homebrew/bin/lark-cli` 和 `/usr/local/bin/lark-cli` 中可执行的本机 `lark-cli`，最后才回退到安装包内嵌的 `resources/runtime/lark-cli/bin/lark-cli`。所有路径都会继续注入当前 Bot 专属 `HOME`、`LARKSUITE_CLI_CONFIG_DIR` 和 profile，因此本机 CLI 只替换二进制版本，不改变机器人隔离、凭据隔离或用户态 OAuth 存储位置。
 
 飞书事件 WebSocket 连接地址由 `lark-cli` 依赖的 `github.com/larksuite/oapi-sdk-go/v3/ws` 向飞书服务端获取，SDK 再按服务端返回的 endpoint URL 建连。官方 `lark-cli event +subscribe --force` 帮助提示多个订阅会被服务端随机拆分事件，现场也确认一个 Bot 的连接可能收到另一个 Bot 被 @ 的消息；但 `v1.6.16` 的单共享入口在部分 Intel 客户环境下只覆盖入口 Bot 所属飞书应用。因此飞书 Provider 为每个运行中的 Bot 使用独立 HOME/profile 维护自己的 `LarkEventStream`，收到 NDJSON 事件后仍统一按 mention 目标路由到唯一目标 Bot；回复、表情、附件下载和 Agent 内 lark-cli 调用使用目标 Bot 的独立 named profile。企业微信事件桥和后续钉钉 Provider 保持各自 Provider 边界。
@@ -87,7 +89,7 @@ Runtime 只依赖 `electron/im-providers.ts` 的统一接口：事件流、回�
 - 每个连续对话独立 workspace。
 - 只把机器人获授权的 Skills 映射到当前 workspace 和 Claude home。
 - 2.0.0 起新增统一能力治理模型。`skillNames` 继续兼容旧 Skill 授权，新增能力通过 `capabilityRefs` 在 Bot 维度挂载；Runtime 使用 Capability Registry/Resolver 将 Skills、套件和自定义应用解析为当前 Bot 可见能力。
-- Sandbox 默认拒绝访问其他机器人和全局 Skills，再放行当前 workspace、当前机器人状态与授权 Skills；当前机器人 lark-cli 的 `locks/`、`cache/`、日志目录和 Bot 专属 HOME 下的安全存储必须可写。
+- Sandbox 默认拒绝访问其他机器人和全局 Skills，再放行当前 workspace、当前机器人状态、授权 Skills 与只读 ffmpeg runtime；当前机器人 lark-cli 的 `locks/`、`cache/`、日志目录和 Bot 专属 HOME 下的安全存储必须可写。
 - 所有 lark-cli 子进程都会设置当前 Bot 专属 `HOME=state/bots/<bot-id>/lark-home`。因此用户态 OAuth 加密材料和 `keychain-downgrade` 主密钥落在 `state/bots/<bot-id>/lark-home/Library/Application Support/lark-cli/`，不再使用真实 macOS 用户全局 `~/Library/Application Support/lark-cli/`。
 
 私聊连续会话键为 `chat_id`；群聊连续会话键为 `chat_id + sender_id`。workspace 目录名使用会话键 SHA-256 的前 24 个字符，避免将飞书标识直接作为路径。
@@ -126,6 +128,8 @@ Skill 来源按优先级发现：
 Skill 摘要标记为本地导入、Git 市场或应用内置。本地多个目录声明相同 frontmatter `name` 时，后续目录使用目录名作为显示名，避免被去重隐藏。用户只能从 GUI 删除本地导入且未被任何机器人授权使用的 Skill；已授权 Skill 必须先在 Bot 配置中取消授权。
 
 用户从 GUI 导入本地 Skill 时，主进程会先按目标目录名和 frontmatter `name` 分析与受管本地 Skill 的冲突。冲突时由主进程弹出选择：以新的为准会替换既有受管目录，以旧的为准会保留现有目录并跳过复制，自己编辑会打开新旧 `SKILL.md` 文件，等待用户手动修改后重新导入或保存。
+
+Skill 规则校验由 `electron/skill-review.ts` 承担。配置中的 `runtime.skillReviewRules` 保存自然语言规则及启用状态；本地 Skill 导入完成后，主进程在重新发现 Skill 后调用评审流程，UI 也可通过 IPC 手动触发。评审流程会把 Skill 摘要、文件清单、`SKILL.md` 内容和启用规则交给 Runtime 文本模型 session，要求返回结构化 JSON；模型不可用或规则需要本地兜底时，默认“专业知识问答来源标注”规则还会用确定性检查识别 `knowledge/`、皮肤/医学/健康等专业问答 Skill，并判断 `SKILL.md` 是否已有内部/外部来源标注指令。一键修改只允许本地导入 Skill，并由主进程写入受管目录内的 `SKILL.md`。
 
 机器人可配置 Owner open_id。Agent 仅通过结构化 `OWNER_ESCALATION` 结果发起人工升级；Runtime 将请求持久化并私聊 Owner 发送卡片。只有配置的 Owner 本人发出的 `/owner` 处理指令会被接受，处理结果回复到原消息。
 
@@ -193,6 +197,8 @@ MCP 诊断由主进程通过只读 IPC 暴露给渲染层。诊断不会启动�
 
 日志条目可包含结构化 `botId`。运行台使用该字段按机器人隔离展示详细日志，并可按等级筛选；不属于机器人的应用级日志仍保留为全局日志。
 
+运行台“对话列表”诊断使用内置 runtime capability `runtime:lark-chat-list-viewer` 控制，默认不授予任何 Bot。授权后主进程才接受 `lark:chat-list` IPC，并以当前 Bot 的 bot 身份调用 `lark-cli im +chat-list`。该能力只返回远端对话元数据，不改变消息路由、去重、会话 key 或补处理历史机制。选中对话后的详情来自现有会话存储：私聊通过 `conversationKey === chat_id` 匹配，群聊通过 `conversationKey` 前缀 `chat_id:` 匹配，渲染层可按发送者分组或将多个 session transcript event 展平后按时间合并展示。
+
 飞书应用可能向同一 Bot 长连接投递已在开放平台启用、但当前 `lark-cli event +subscribe` 未注册处理器的表情事件。应用自身添加和移除处理中表情时也会触发这类事件。Runtime 只消费 `im.message.receive_v1`，并过滤 reaction created/deleted 的 `not found handler` SDK 噪声；其他连接错误仍写入日志。
 
 消息处理启动后，添加处理中表情与资源准备、Agent 启动并行执行，不再阻塞模型调用。授权 Skill 到机器人 Claude home 和会话 workspace 的链接同步也并行执行。每条成功回复额外记录资源处理、Agent、飞书回复与总耗时，用于区分本机准备、模型服务和飞书 API 延迟。
@@ -209,6 +215,7 @@ lark-cli 凭据 marker 只用于避免重复初始化；应用进程首次使用
 - 单文件最多 5,000 个压缩条目，解压后总体积最多 200 MB。
 - PowerPoint 在多模态开启时调用 macOS `/usr/bin/qlmanage` 生成视觉预览。
 - 飞书图片消息下载后编码为模型可接收的多模态内容。
+- `video-tools` Skill 使用内嵌 ffmpeg/ffprobe 做 MP4/MOV/WebM 转换、截帧、GIF、元信息分析和关键帧提取；内容摘要先抽取关键帧，再由多模态模型读取图片，不声称自动转写音频。
 
 ## 7. 数据目录
 
@@ -242,6 +249,8 @@ Agent 需要下载飞书云盘文件或导出云文档继续分析时，可最�
 
 一键排障包由主进程 `diagnostics-export` 生成。渲染层只能触发保存对话框，不能指定任意收集路径；主进程固定收集运行快照、脱敏配置、内存日志、落盘日志、存储统计、定时任务历史、MCP/平台诊断和能力审计摘要，并写入用户选择的 ZIP 文件。脱敏规则在主进程递归处理字段名中包含 Secret、Token、API Key、Password、Authorization 等的值。
 
+完整配置导出/导入由主进程 `config-transfer` 生成和解析，入口放在使用手册最下端。导出前主进程逐条弹窗提示敏感后果，用户全部确认后才允许选择保存路径；导出的 JSON 带 `quarkfantools.full-config.v1` 格式标记，不做脱敏，包含归一化后的完整 `AppConfig`，因此模型 Provider、Bot、飞书/企业微信历史配置、连接器、投递路由、Skill 授权、能力授权、命令映射、定时任务定义、MCP 服务、Skill 市场、界面与运行时设置，以及配置文件中保存的 Key/Secret/Token/环境变量值都会被带出。导入时主进程只接受用户选择的 JSON 文件，先停止 Runtime、备份当前 `config/local.json` 到 `config/backups/full-config-import-<timestamp>.json`，再写入归一化配置并重新初始化 Runtime。该能力只迁移配置，不迁移飞书用户态 OAuth 状态、lark-cli HOME、Keychain 降级密钥、会话 workspace、文件缓存、日志、Skill/自定义应用/套件目录内容。
+
 用户可见工作过程仅从 SDK 的工具调用和重试事件生成，并限频发送。模型的 thinking block、隐藏推理和原始工具参数不向用户输出。
 
 ## 8. 关键依赖
@@ -249,6 +258,7 @@ Agent 需要下载飞书云盘文件或导出云文档继续分析时，可最�
 - `@anthropic-ai/claude-agent-sdk`：Agent 运行内核
 - `@larksuite/cli`：飞书事件与 API 工具
 - `@playwright/mcp`：默认网页访问与页面验证工具
+- `ffmpeg/ffprobe`：内嵌 arm64 视频处理运行时
 - `isomorphic-git`：无需系统 Git 的 Skill 市场
 - `unzipper`、`fast-xml-parser`：Office 文件预处理
 - Electron、Vite、TypeScript：桌面应用与构建

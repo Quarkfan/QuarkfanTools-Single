@@ -2,6 +2,15 @@ import type { BotConfig, CapabilityDefinition, CapabilityGovernanceDiagnostic, C
 
 export function capabilityDefinitions(skills: SkillSummary[], customApps: CustomAppSummary[], suites: SuiteSummary[] = [], mcpServers: McpServerConfig[] = []): CapabilityDefinition[] {
   return [
+    {
+      kind: "runtime",
+      id: "lark-chat-list-viewer",
+      name: "飞书对话列表诊断",
+      description: "允许运行台用当前 Bot 的 bot 身份获取飞书对话列表，并按 chat_id 关联展示本地会话时间线。",
+      source: "builtin",
+      enabled: true,
+      tags: ["console", "diagnostic", "lark"]
+    },
     ...skills.map((skill): CapabilityDefinition => ({
       kind: "skill",
       id: skill.name,

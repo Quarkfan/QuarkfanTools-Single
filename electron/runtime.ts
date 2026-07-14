@@ -55,7 +55,14 @@ export class QuarkfanToolsRuntime extends EventEmitter {
   private conversationTasks = new Map<string, Promise<void>>();
   private reconnectTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private scheduledTaskTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  private activeScheduledRuns = new Set<string>();
+  private activeScheduledRuns = new Map<string, {
+    botId: string;
+    botName: string;
+    taskId: string;
+    taskName: string;
+    startedAt: string;
+    trigger: "scheduled" | "manual";
+  }>();
   private runningBotIds = new Set<string>();
   private botIdentities = new Map<string, LarkBotIdentity>();
   private taskLimiter = new TaskLimiter();
@@ -220,6 +227,7 @@ export class QuarkfanToolsRuntime extends EventEmitter {
       connectedBotIds: [...this.connectedBotIds],
       activeTasks: this.taskLimiter.active,
       queuedTasks: this.taskLimiter.queued,
+      activeScheduledTasks: [...this.activeScheduledRuns.values()],
       skills: this.skills,
       customApps: this.customApps,
       suites: this.suites,
@@ -406,19 +414,27 @@ export class QuarkfanToolsRuntime extends EventEmitter {
   }
 
   private enqueueMessage(bot: BotConfig, message: ChatMessage): void {
+    const processed = this.processed.get(bot.id) ?? new Set<string>();
+    if (hasProcessedMessage(processed, message)) {
+      void this.logger.write("info", "已忽略重复投递消息", `${message.messageId} / ${message.text}`, bot.id);
+      return;
+    }
+    markProcessedMessage(processed, message);
+    this.processed.set(bot.id, processed);
+    void this.saveProcessed(bot.id);
     const key = `${bot.id}:${conversationKey(message)}`;
     const previous = this.conversationTasks.get(key) ?? Promise.resolve();
     const task = previous
       .catch(() => undefined)
-      .then(() => this.runWithTaskSlot(bot, message))
+      .then(() => this.runWithTaskSlot(bot, message, true))
       .finally(() => {
         if (this.conversationTasks.get(key) === task) this.conversationTasks.delete(key);
       });
     this.conversationTasks.set(key, task);
   }
 
-  private async runWithTaskSlot(bot: BotConfig, message: ChatMessage): Promise<void> {
-    if (hasProcessedMessage(this.processed.get(bot.id), message)) return;
+  private async runWithTaskSlot(bot: BotConfig, message: ChatMessage, reserved = false): Promise<void> {
+    if (!reserved && hasProcessedMessage(this.processed.get(bot.id), message)) return;
     const limit = Math.max(1, Math.floor(this.config.runtime.maxConcurrentTasks || 1));
     const wasQueued = this.taskLimiter.active >= limit;
     const pendingRelease = this.taskLimiter.acquire(limit);
@@ -430,19 +446,22 @@ export class QuarkfanToolsRuntime extends EventEmitter {
     const release = await pendingRelease;
     this.emitSnapshot();
     try {
-      await this.handleMessage(bot, message, queuedReaction);
+      await this.handleMessage(bot, message, queuedReaction, reserved);
     } finally {
       release();
       this.emitSnapshot();
     }
   }
 
-  private async handleMessage(bot: BotConfig, message: ChatMessage, existingReaction?: Promise<string>): Promise<void> {
+  private async handleMessage(bot: BotConfig, message: ChatMessage, existingReaction?: Promise<string>, reserved = false): Promise<void> {
     const originalUserText = message.text;
-    const processed = this.processed.get(bot.id) ?? new Set<string>();
-    if (hasProcessedMessage(processed, message)) return;
-    markProcessedMessage(processed, message);
-    this.processed.set(bot.id, processed);
+    if (!reserved) {
+      const processed = this.processed.get(bot.id) ?? new Set<string>();
+      if (hasProcessedMessage(processed, message)) return;
+      markProcessedMessage(processed, message);
+      this.processed.set(bot.id, processed);
+      void this.saveProcessed(bot.id);
+    }
 
     const delay = eventDelayMs(message);
     await this.logger.write(
@@ -451,7 +470,6 @@ export class QuarkfanToolsRuntime extends EventEmitter {
       `${delay === null ? "" : `投递延迟 ${formatDelay(delay)} / `}${message.text}`,
       bot.id
     );
-    void this.saveProcessed(bot.id);
     const startedAt = Date.now();
     const timings: string[] = [];
     const sessionEvents: SessionTranscriptEvent[] = [{
@@ -807,7 +825,15 @@ export class QuarkfanToolsRuntime extends EventEmitter {
       await this.refreshBotScheduledTimers(bot);
       return;
     }
-    this.activeScheduledRuns.add(runKey);
+    this.activeScheduledRuns.set(runKey, {
+      botId: bot.id,
+      botName: bot.name || bot.id,
+      taskId: task.id,
+      taskName: task.name || task.id,
+      startedAt: startedAt.toISOString(),
+      trigger
+    });
+    this.emitSnapshot();
     try {
       if (!bot.enabled) {
         await this.completeScheduledTask(bot, task, startedAt, "skipped", "Bot 已停用", trigger);

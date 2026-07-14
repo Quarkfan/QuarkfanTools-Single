@@ -3,7 +3,7 @@ import { app } from "electron";
 import { access, mkdir, readFile, readdir, rm, symlink } from "node:fs/promises";
 import path from "node:path";
 import { workspaceSessionId } from "./conversation.js";
-import { skillsRoot, stateRoot, workspaceRoot } from "./paths.js";
+import { ffmpegBinaryPath, ffmpegRuntimeRoot, ffprobeBinaryPath, skillsRoot, stateRoot, workspaceRoot } from "./paths.js";
 import { larkRuntimeEnvironment } from "./lark-cli.js";
 import { larkConnectorBot, larkConnectorEnabled, primaryProvider } from "./platform-connectors.js";
 import type { AppConfig, BotConfig, ChatMessage, SkillSummary, SuiteSummary } from "./types.js";
@@ -155,7 +155,10 @@ export async function runClaude(
   const run = async (modelProvider: ModelProviderConfig, resume?: string): Promise<ClaudeRunResult> => {
     const env = modelProviderEnvironment(modelProvider, {
       ...(larkBot ? larkRuntimeEnvironment(larkBot) : {}),
-      CLAUDE_CONFIG_DIR: claudeHome
+      CLAUDE_CONFIG_DIR: claudeHome,
+      QFT_FFMPEG_BIN: ffmpegBinaryPath(),
+      QFT_FFPROBE_BIN: ffprobeBinaryPath(),
+      QFT_FFMPEG_RUNTIME_DIR: ffmpegRuntimeRoot()
     });
     let result = "";
     let sessionId = "";
@@ -183,7 +186,8 @@ export async function runClaude(
           filesystem: buildSandboxFilesystem(config, bot, workspace, botState, skills, {
             stateRoot: stateRoot(),
             workspaceRoot: workspaceRoot(),
-            skillsRoot: skillsRoot()
+            skillsRoot: skillsRoot(),
+            ffmpegRuntimeRoot: ffmpegRuntimeRoot()
           })
         },
         maxTurns: Math.max(10, Math.min(100, config.runtime.maxAgentTurns ?? 60)),

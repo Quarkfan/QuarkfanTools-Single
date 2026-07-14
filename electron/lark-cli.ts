@@ -6,7 +6,7 @@ import { accessSync, constants } from "node:fs";
 import { access, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { botLarkHomeRoot, projectRoot, stateRoot } from "./paths.js";
-import type { BotConfig, LarkBotIdentity, LarkMessage, LarkMessageResource } from "./types.js";
+import type { BotConfig, LarkBotIdentity, LarkChatListItem, LarkChatListResult, LarkMessage, LarkMessageResource } from "./types.js";
 import { normalizeLarkEvent } from "./lark-event.js";
 import { filterLarkEventStderr, isLarkEventSubscribeCommand, larkEventSubscribeArgs, larkUserLoginArgs } from "./lark-commands.js";
 import { cacheDownloadedLarkFile, cacheDownloadedMessageResource, materializeCachedLarkFile, materializeCachedMessageResource, type LarkFileCacheRequest } from "./file-cache.js";
@@ -567,6 +567,96 @@ export async function listLarkChatMessages(bot: BotConfig, chatId: string, start
     if (!pageToken || pageMessages.length === 0) break;
   }
   return messages.slice(0, limit);
+}
+
+export async function fetchLarkChatList(bot: BotConfig): Promise<LarkChatListResult> {
+  const chats: LarkChatListItem[] = [];
+  let pageToken = "";
+  const seenPageTokens = new Set<string>();
+  while (true) {
+    const args = [
+      "im",
+      "+chat-list",
+      "--as",
+      "bot",
+      "--format",
+      "json"
+    ];
+    if (pageToken) args.push("--page-token", pageToken);
+    const output = await runLarkCapture(bot, args);
+    const parsed = JSON.parse(output) as unknown;
+    chats.push(...extractChatListRecords(parsed).map(chatRecordToItem).filter((item): item is LarkChatListItem => Boolean(item)));
+    pageToken = findNextPageToken(parsed);
+    if (pageToken && seenPageTokens.has(pageToken)) break;
+    if (pageToken) seenPageTokens.add(pageToken);
+    if (!pageToken) break;
+  }
+  const seen = new Set<string>();
+  return {
+    fetchedAt: new Date().toISOString(),
+    chats: chats
+      .filter((chat) => {
+        if (seen.has(chat.chatId)) return false;
+        seen.add(chat.chatId);
+        return true;
+      })
+      .sort((a, b) => Date.parse(b.lastMessageAt ?? "") - Date.parse(a.lastMessageAt ?? "") || a.name.localeCompare(b.name))
+  };
+}
+
+function extractChatListRecords(value: unknown): Record<string, unknown>[] {
+  const result: Record<string, unknown>[] = [];
+  const visit = (item: unknown): void => {
+    if (!item || typeof item !== "object") return;
+    if (Array.isArray(item)) {
+      item.forEach(visit);
+      return;
+    }
+    const record = item as Record<string, unknown>;
+    if (typeof (record.chat_id ?? record.chatId ?? record.open_chat_id) === "string") {
+      result.push(record);
+      return;
+    }
+    for (const child of Object.values(record)) visit(child);
+  };
+  visit(value);
+  return result;
+}
+
+function chatRecordToItem(record: Record<string, unknown>): LarkChatListItem | null {
+  const chatId = firstString(record.chat_id, record.chatId, record.open_chat_id);
+  if (!chatId) return null;
+  const rawType = firstString(record.chat_type, record.chatType, record.type, record.chat_mode, record.chatMode);
+  const name = firstString(record.name, record.chat_name, record.chatName, record.title, record.topic, record.description) || chatId;
+  const lastMessageAt = normalizeChatListTime(firstString(
+    record.last_message_time,
+    record.lastMessageTime,
+    record.last_msg_time,
+    record.lastMsgTime,
+    record.update_time,
+    record.updateTime,
+    record.updated_at,
+    record.updatedAt
+  ));
+  return { chatId, name, type: normalizeChatListType(rawType), lastMessageAt };
+}
+
+function normalizeChatListType(value: string | undefined): LarkChatListItem["type"] {
+  const normalized = (value ?? "").toLowerCase().replace(/[-\s]/g, "_");
+  if (normalized === "p2p" || normalized === "private" || normalized === "single" || normalized === "user") return "p2p";
+  if (normalized.includes("group") || normalized === "chat") return "group";
+  return "unknown";
+}
+
+function normalizeChatListTime(value: string | undefined): string | undefined {
+  if (!value) return undefined;
+  if (/^\d+$/.test(value)) {
+    const number = Number(value);
+    if (!Number.isFinite(number) || number <= 0) return undefined;
+    return new Date(number > 10_000_000_000 ? number : number * 1000).toISOString();
+  }
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? new Date(parsed).toISOString() : value;
 }
 
 function extractHistoryMessageRecords(value: unknown, chatId: string): Record<string, unknown>[] {

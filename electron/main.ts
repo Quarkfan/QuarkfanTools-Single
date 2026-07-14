@@ -3,21 +3,23 @@ import path from "node:path";
 import { QuarkfanToolsRuntime } from "./runtime.js";
 import { saveConfig } from "./config.js";
 import { migrateLegacyData } from "./paths.js";
-import { loginLarkUser } from "./lark-cli.js";
+import { fetchLarkChatList, loginLarkUser } from "./lark-cli.js";
 import { fetchWeComChatList, initializeWeComCli } from "./wecom-cli.js";
 import { mcpServerDiagnostics } from "./mcp-diagnostics.js";
 import { platformConnectorDiagnostics } from "./platform-diagnostics.js";
 import { capabilityAuditReport } from "./capability-audit.js";
 import { analyzeSkillImport, importSkillFolderWithStrategy, removeLocalSkill, skillPreview } from "./skills.js";
+import { applySkillReviewFix, reviewSkillWithRules } from "./skill-review.js";
 import { copyCustomAppTemplate, customAppPreview, importCustomAppFolder, removeCustomAppFolder, saveCustomAppManifest, upgradeCustomAppFolder } from "./apps.js";
 import { copySuiteTemplate, importSuiteFolder, removeSuiteFolder, saveSuiteManifest, suitePreview, upgradeSuiteFolder } from "./suites.js";
 import { syncSkillMarket } from "./skill-market.js";
 import { scheduledTaskRunHistory } from "./scheduled-tasks.js";
-import { clearAllCustomAppArtifactStorage, clearAllSessionStorage, clearExpiredCustomAppArtifactStorage, clearExpiredStorage, clearFileCacheEntryStorage, clearFileCacheStorage, clearMessageCursorStorage, clearSelectedSessionStorage, repairFileCacheStorage, storageSessionDetail, storageStats } from "./storage.js";
+import { clearAllCustomAppArtifactStorage, clearAllSessionStorage, clearExpiredCustomAppArtifactStorage, clearExpiredStorage, clearFileCacheEntryStorage, clearFileCacheStorage, clearMessageCursorStorage, clearSelectedSessionStorage, repairFileCacheStorage, storageSessionDetail, storageSessionDetailsByChat, storageStats } from "./storage.js";
 import { appInfo } from "./release-notes.js";
 import { resourceDirectory, type ResourceLocationKind } from "./resource-locations.js";
 import { enforceRemoteAuthPolicy, nextRemoteAuthCheckDelayMs } from "./auth-gate.js";
 import { exportDiagnosticsBundle } from "./diagnostics-export.js";
+import { exportFullConfigBundle, FULL_CONFIG_EXPORT_WARNINGS, importFullConfigBundle } from "./config-transfer.js";
 import type { AppConfig } from "./types.js";
 
 const runtime = new QuarkfanToolsRuntime();
@@ -161,6 +163,56 @@ ipcMain.handle("diagnostics:export", async () => {
   await runtime.logger.write("success", "已导出排障包", result.filePath);
   return result.filePath;
 });
+ipcMain.handle("config:export-full", async () => {
+  for (let index = 0; index < FULL_CONFIG_EXPORT_WARNINGS.length; index += 1) {
+    const choice = await dialog.showMessageBox(mainWindow!, {
+      type: index === 0 ? "warning" : "question",
+      title: "完整配置导出风险确认",
+      message: `风险 ${index + 1}/${FULL_CONFIG_EXPORT_WARNINGS.length}`,
+      detail: FULL_CONFIG_EXPORT_WARNINGS[index],
+      buttons: ["我理解并继续", "取消"],
+      defaultId: 1,
+      cancelId: 1
+    });
+    if (choice.response !== 0) return null;
+  }
+  const result = await dialog.showSaveDialog(mainWindow!, {
+    title: "保存 QuarkfanTools 完整配置",
+    defaultPath: `QuarkfanTools-full-config-${new Date().toISOString().replace(/[:.]/g, "-")}.json`,
+    filters: [{ name: "JSON", extensions: ["json"] }]
+  });
+  if (result.canceled || !result.filePath) return null;
+  await exportFullConfigBundle(runtime.snapshot().config, app.getVersion(), result.filePath);
+  await runtime.logger.write("warn", "已导出未脱敏完整配置", "该文件包含配置中的 API Key、Secret、Token、chat_id 和本地路径等敏感信息，请只通过可信渠道分享。");
+  return result.filePath;
+});
+ipcMain.handle("config:import-full", async () => {
+  const confirm = await dialog.showMessageBox(mainWindow!, {
+    type: "warning",
+    title: "导入完整配置",
+    message: "导入会覆盖当前本机配置",
+    detail: [
+      "导入文件可能包含他人的 API Key、App Secret、Token、MCP 环境变量、投递 chat_id 和 Bot 授权配置。",
+      "应用会先备份当前 config/local.json，再覆盖配置并重启 Runtime。",
+      "导入不包含飞书用户态 OAuth 状态、会话、workspace、文件缓存、Skill/自定义应用/套件目录内容；需要时仍要在本机重新授权或导入资源。"
+    ].join("\n\n"),
+    buttons: ["选择文件并导入", "取消"],
+    defaultId: 1,
+    cancelId: 1
+  });
+  if (confirm.response !== 0) return runtime.snapshot();
+  const result = await dialog.showOpenDialog(mainWindow!, {
+    title: "选择 QuarkfanTools 完整配置 JSON",
+    properties: ["openFile"],
+    filters: [{ name: "JSON", extensions: ["json"] }]
+  });
+  if (result.canceled || !result.filePaths[0]) return runtime.snapshot();
+  await runtime.stop();
+  const imported = await importFullConfigBundle(result.filePaths[0]);
+  await runtime.initialize();
+  await runtime.logger.write("warn", "已导入未脱敏完整配置", imported.backupPath ? `导入源：${result.filePaths[0]}\n当前配置备份：${imported.backupPath}` : `导入源：${result.filePaths[0]}\n此前没有本地配置文件可备份。`);
+  return runtime.snapshot();
+});
 ipcMain.handle("scheduled:runs", () => scheduledTaskRunHistory(runtime.snapshot().config));
 ipcMain.handle("scheduled:run-now", async (_event, botId: string, taskId: string) => runtime.triggerScheduledTaskNow(botId, taskId));
 ipcMain.handle("mcp:diagnostics", (_event, probeProtocol?: boolean) => mcpServerDiagnostics(runtime.snapshot().config, { probeProtocol: Boolean(probeProtocol) }));
@@ -169,7 +221,15 @@ ipcMain.handle("capability:audit", () => capabilityAuditReport(runtime.snapshot(
 ipcMain.handle("app:info", () => appInfo(app.getVersion()));
 ipcMain.handle("storage:stats", () => storageStats(runtime.snapshot().config));
 ipcMain.handle("storage:session-detail", (_event, id: string) => storageSessionDetail(id));
+ipcMain.handle("storage:chat-session-details", (_event, botId: string, chatId: string) => storageSessionDetailsByChat(botId, chatId));
 ipcMain.handle("skills:preview", (_event, name: string) => skillPreview(name));
+ipcMain.handle("skills:review", (_event, name: string) => reviewSkillWithRules(runtime.snapshot().config, name));
+ipcMain.handle("skills:apply-review-fix", async (_event, name: string, ruleIds?: string[]) => {
+  const result = await applySkillReviewFix(runtime.snapshot().config, name, Array.isArray(ruleIds) ? ruleIds.map(String) : undefined);
+  await runtime.initialize(false);
+  await runtime.logger.write("success", "Skill 规则修复已应用", `${name} / ${result.summary}`);
+  return { snapshot: runtime.snapshot(), result };
+});
 ipcMain.handle("apps:preview", (_event, id: string) => customAppPreview(id));
 ipcMain.handle("suites:preview", (_event, id: string) => suitePreview(id));
 ipcMain.handle("resource:show-in-folder", async (_event, kind: ResourceLocationKind, id: string) => {
@@ -290,6 +350,15 @@ ipcMain.handle("skills:import", async () => {
   const imported = await importSkillFolderWithStrategy(sourcePath, strategy);
   await runtime.initialize(false);
   await runtime.logger.write(strategy === "keep" ? "info" : "success", strategy === "keep" ? "已保留旧 Skill" : "Skill 已复制到本地技能市场", imported);
+  const skill = runtime.snapshot().skills.find((item) => path.resolve(path.dirname(item.path)) === path.resolve(imported));
+  if (skill && (runtime.snapshot().config.runtime.skillReviewRules ?? []).some((rule) => rule.enabled)) {
+    try {
+      const review = await reviewSkillWithRules(runtime.snapshot().config, skill.name);
+      await runtime.logger.write(review.status === "passed" ? "success" : "warn", "Skill 导入后规则校验完成", `${skill.name} / ${review.summary}`);
+    } catch (error) {
+      await runtime.logger.write("warn", "Skill 导入后规则校验失败", `${skill.name} / ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
   return runtime.snapshot();
 });
 ipcMain.handle("apps:import", async () => {
@@ -434,6 +503,18 @@ ipcMain.handle("lark:login-user", async (_event, botId: string) => {
     await runtime.logger.write("error", "飞书用户态授权失败", String(error), botId);
     throw error;
   }
+});
+ipcMain.handle("lark:chat-list", async (_event, botId: string) => {
+  const bot = runtime.snapshot().config.bots.find((item) => item.id === botId);
+  if (!bot) throw new Error("机器人不存在");
+  if ((bot.provider ?? "lark") !== "lark") throw new Error("当前机器人不是飞书消息平台");
+  if (!bot.capabilityRefs?.some((ref) => ref.kind === "runtime" && ref.id === "lark-chat-list-viewer" && ref.enabled)) {
+    throw new Error("该 Bot 未授权运行台飞书对话列表诊断能力，请先在能力页为该 Bot 显式勾选。");
+  }
+  await runtime.logger.write("info", "正在获取飞书对话列表", "应用会以当前 Bot 的 bot 身份调用 lark-cli im +chat-list。", bot.id);
+  const result = await fetchLarkChatList(bot);
+  await runtime.logger.write("success", "飞书对话列表获取完成", `获取 ${result.chats.length} 个对话。`, bot.id);
+  return result;
 });
 ipcMain.handle("wecom:init", async (_event, botId: string) => {
   try {

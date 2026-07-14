@@ -3,7 +3,7 @@ import { mkdir, rm, utimes, writeFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
 import { workspaceSessionId } from "../conversation.js";
-import { clearExpiredCustomAppArtifactStorage, clearMessageCursorStorage, storageStats } from "../storage.js";
+import { clearExpiredCustomAppArtifactStorage, clearMessageCursorStorage, storageSessionDetailsByChat, storageStats } from "../storage.js";
 import type { AppConfig } from "../types.js";
 
 test("storage tracks and clears expired custom app artifacts", async () => {
@@ -55,6 +55,41 @@ test("storage tracks and clears message backfill cursors", async () => {
   await clearMessageCursorStorage();
   stats = await storageStats(testConfig(7));
   assert.equal(stats.messageCursorBytes, 0);
+  await rm(path.resolve("state", "bots", botId), { recursive: true, force: true });
+});
+
+test("storage matches local sessions by lark chat id", async () => {
+  const botId = `storage-chat-${Date.now()}`;
+  const stateRoot = path.resolve("state", "bots", botId);
+  const workspaceRoot = path.resolve("bots", botId);
+  await mkdir(stateRoot, { recursive: true });
+  await mkdir(path.join(workspaceRoot, "sessions", workspaceSessionId("oc_1:ou_1")), { recursive: true });
+  await mkdir(path.join(workspaceRoot, "sessions", workspaceSessionId("oc_1:ou_2")), { recursive: true });
+  await writeFile(path.join(stateRoot, "sessions.json"), `${JSON.stringify({
+    "oc_1:ou_1": {
+      sessionId: "claude-session-1",
+      updatedAt: new Date().toISOString(),
+      messageIds: ["om_1"],
+      transcript: [{ time: new Date().toISOString(), messageId: "om_1", user: "hello", assistant: "world" }]
+    },
+    "oc_1:ou_2": {
+      sessionId: "claude-session-2",
+      updatedAt: new Date().toISOString(),
+      messageIds: ["om_2"],
+      transcript: [{ time: new Date().toISOString(), messageId: "om_2", user: "hi", assistant: "there" }]
+    },
+    "oc_2:ou_1": {
+      sessionId: "claude-session-3",
+      updatedAt: new Date().toISOString(),
+      messageIds: ["om_3"]
+    }
+  }, null, 2)}\n`);
+
+  const details = await storageSessionDetailsByChat(botId, "oc_1");
+  assert.equal(details.length, 2);
+  assert.deepEqual(new Set(details.map((detail) => detail.conversationKey)), new Set(["oc_1:ou_1", "oc_1:ou_2"]));
+
+  await rm(workspaceRoot, { recursive: true, force: true });
   await rm(path.resolve("state", "bots", botId), { recursive: true, force: true });
 });
 

@@ -20,6 +20,18 @@ export function projectRoot(): string {
   return process.resourcesPath;
 }
 
+export function ffmpegRuntimeRoot(): string {
+  return path.join(projectRoot(), "runtime", "ffmpeg", process.arch);
+}
+
+export function ffmpegBinaryPath(): string {
+  return path.join(ffmpegRuntimeRoot(), "bin", "ffmpeg");
+}
+
+export function ffprobeBinaryPath(): string {
+  return path.join(ffmpegRuntimeRoot(), "bin", "ffprobe");
+}
+
 export function skillsRoot(): string {
   return isPackaged()
     ? path.join(appPath("userData"), "workspace", "skills")

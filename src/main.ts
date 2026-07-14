@@ -1,6 +1,6 @@
 import "./style.css";
 import logoUrl from "../logo.png";
-import type { AppConfig, AppInfo, BotConfig, CapabilityAuditReport, CapabilityAuditSummary, CustomAppPreview, LogEntry, McpServerDiagnostic, PlatformConnectorDiagnostic, RuntimeSnapshot, ScheduledTask, ScheduledTaskRunSummary, SkillPreview, StorageSessionDetail, StorageStats, SuitePreview, WeComChatListResult } from "../electron/types";
+import type { AppConfig, AppInfo, BotConfig, CapabilityAuditReport, CapabilityAuditSummary, CustomAppPreview, LarkChatListItem, LarkChatListResult, LogEntry, McpServerDiagnostic, PlatformConnectorDiagnostic, RuntimeSnapshot, ScheduledTask, ScheduledTaskRunSummary, SessionTranscriptEvent, SkillReviewResult, SkillPreview, StorageSessionDetail, StorageStats, SuitePreview, WeComChatListResult } from "../electron/types";
 
 const app = document.querySelector<HTMLDivElement>("#app")!;
 let snapshot: RuntimeSnapshot;
@@ -23,13 +23,15 @@ type MarketSource = "all" | "local" | "market" | "builtin" | "unused";
 let marketSource: MarketSource = "all";
 let marketSearch = "";
 let activeCapabilitySection: "overview" | "diagnostics" | "mcp" | "suites" | "apps" | "audit" = "overview";
-let activeConsoleSection: "bots" | "logs" = "bots";
+let activeConsoleSection: "bots" | "logs" | "chats" = "bots";
 let activeConfigSection: "model" | "system" | "customApps" | "market" | "mcp" | "bots" = "model";
 let activeStorageSection: "cleanup" | "sessions" | "cache" | "artifacts" | "runs" = "cleanup";
 let activeScheduledSection: "tasks" | "runs" = "tasks";
 type BotEditorSection = "basic" | "platform" | "delivery" | "skills" | "capabilities" | "commands" | "scheduled";
 let activeBotEditorSection: BotEditorSection = "basic";
+const pendingUiActions = new Set<string>();
 let preview: { title: string; body?: string; html?: string } | null = null;
+const skillReviewResults: Record<string, SkillReviewResult> = {};
 let editingBotId = "";
 let editingScheduledTaskId = "";
 const draftScheduledTaskIds = new Set<string>();
@@ -37,10 +39,17 @@ let botEditorScrollTop = 0;
 let helpTopicKey = "";
 let showManual = false;
 let sessionDetailForPreview: StorageSessionDetail | null = null;
+let larkChatListStatus: Record<string, { level: LogEntry["level"]; text: string; result?: LarkChatListResult }> = {};
+let selectedLarkChat: { botId: string; chatId: string } | null = null;
+let larkChatSessionDetails: Record<string, StorageSessionDetail[]> = {};
+let larkChatTimelineMode: "grouped" | "merged" = "grouped";
+let larkChatEventFilter: "all" | SessionTranscriptEvent["type"] = "all";
+let larkChatLevelFilter: "all" | LogEntry["level"] = "all";
 let wecomInitStatus: Record<string, { level: LogEntry["level"]; text: string }> = {};
 let wecomChatListStatus: Record<string, { level: LogEntry["level"]; text: string; result?: WeComChatListResult }> = {};
 const systemThemeMedia = window.matchMedia("(prefers-color-scheme: dark)");
 const WECOM_PROVIDER_CLOSED_MESSAGE = "企业微信 Provider 因官方能力限制暂时封闭。当前版本不会启动企业微信监听、轮询、聊天列表获取或结果投递；已填写配置会保留，后续方案明确后再开放。";
+const LARK_CHAT_LIST_VIEWER_CAPABILITY_ID = "lark-chat-list-viewer";
 
 function appendLocalLog(level: LogEntry["level"], message: string, detail?: string, botId?: string): void {
   logs = [...logs.slice(-499), {
@@ -173,6 +182,14 @@ function statusDot(ok: boolean): string {
   return `<span class="status-dot ${ok ? "ok" : ""}"></span>`;
 }
 
+function actionPending(id: string): boolean {
+  return pendingUiActions.has(id);
+}
+
+function pendingAttr(id: string, disabled = false): string {
+  return disabled || actionPending(id) ? "disabled" : "";
+}
+
 function helpButton(topic: string): string {
   return `<button type="button" class="help-button" data-help="${escapeHtml(topic)}" aria-label="查看配置说明">?</button>`;
 }
@@ -230,8 +247,8 @@ function render(): void {
           <h1>${activeView === "console" ? "运行控制台" : activeView === "skills" ? "本地技能市场" : activeView === "capabilities" ? "Bot 能力治理" : activeView === "scheduled" ? "定时任务中心" : activeView === "config" ? "机器人与模型配置" : "会话存储管理"}</h1>
         </div>
         <div class="actions">
-          ${activeView === "skills" ? `<button class="ghost" id="import-skill">导入 Skill</button>` : ""}
-          ${activeView === "capabilities" ? `<button class="ghost" id="import-suite">导入套件</button><button class="ghost" id="import-custom-app">导入自定义应用</button>` : ""}
+          ${activeView === "skills" ? `<button class="ghost" id="import-skill" ${pendingAttr("import-skill")}>${actionPending("import-skill") ? "导入中" : "导入 Skill"}</button>` : ""}
+          ${activeView === "capabilities" ? `<button class="ghost" id="import-suite" ${pendingAttr("import-suite")}>${actionPending("import-suite") ? "导入中" : "导入套件"}</button><button class="ghost" id="import-custom-app" ${pendingAttr("import-custom-app")}>${actionPending("import-custom-app") ? "导入中" : "导入自定义应用"}</button>` : ""}
         </div>
       </header>
       ${!isConfigured ? `<div class="notice">至少配置一个启用的 IM 机器人，并填写 Claude 兼容模型连接信息。</div>` : ""}
@@ -269,6 +286,10 @@ function imProviderLabel(provider: BotConfig["provider"]): string {
 
 function botHasCapability(bot: BotConfig, kind: string, id: string): boolean {
   return Boolean(bot.capabilityRefs?.some((ref) => ref.kind === kind && ref.id === id && ref.enabled));
+}
+
+function botCanViewLarkChatList(bot: BotConfig): boolean {
+  return (bot.provider ?? "lark") === "lark" && botHasCapability(bot, "runtime", LARK_CHAT_LIST_VIEWER_CAPABILITY_ID);
 }
 
 function botCapabilityPolicy(bot: BotConfig, kind: string, id: string): NonNullable<BotConfig["capabilityRefs"]>[number]["policy"] | undefined {
@@ -655,7 +676,7 @@ function renderCapabilityMcp(): string {
     <section class="panel market-panel">
       <div class="panel-title"><span>MCP SERVERS</span><small>${snapshot.config.mcpServers.length} configured</small></div>
       <div class="capability-note">MCP 服务是全局配置的工具能力。当前只有 stdio 可在 Bot 授权后进入 Claude Agent SDK、命令和定时任务；HTTP/SSE 会显示建设中诊断，不会被注入运行时。</div>
-      <div class="capability-actions"><button type="button" class="ghost" id="refresh-mcp-diagnostics" ${snapshot.config.mcpServers.length === 0 ? "disabled" : ""}>刷新 MCP 诊断</button></div>
+      <div class="capability-actions"><button type="button" class="ghost" id="refresh-mcp-diagnostics" ${pendingAttr("refresh-mcp-diagnostics", snapshot.config.mcpServers.length === 0)}>${actionPending("refresh-mcp-diagnostics") ? "诊断中" : "刷新 MCP 诊断"}</button></div>
       <div class="market-skill-list">
         ${snapshot.config.mcpServers.map((server) => {
           const diagnostic = mcpDiagnostic(server.id);
@@ -712,8 +733,8 @@ function renderCapabilitySuites(): string {
             <div class="resource-actions">
               <span class="source-badge ${suite.source}">${escapeHtml(capabilitySourceLabel(suite.source))}</span>
               ${resourceOpenButton("suite", suite.id)}
-              ${suite.source === "local" ? `<button type="button" class="ghost compact upgrade-suite" data-suite-id="${escapeHtml(suite.id)}">升级</button>` : ""}
-              ${suite.source === "local" ? `<button type="button" class="danger compact remove-suite" data-suite-id="${escapeHtml(suite.id)}" ${inUseBy ? "disabled" : ""}>卸载</button>` : ""}
+              ${suite.source === "local" ? `<button type="button" class="ghost compact upgrade-suite" data-suite-id="${escapeHtml(suite.id)}" ${pendingAttr(`upgrade-suite:${suite.id}`)}>${actionPending(`upgrade-suite:${suite.id}`) ? "升级中" : "升级"}</button>` : ""}
+              ${suite.source === "local" ? `<button type="button" class="danger compact remove-suite" data-suite-id="${escapeHtml(suite.id)}" ${pendingAttr(`remove-suite:${suite.id}`, Boolean(inUseBy))}>${actionPending(`remove-suite:${suite.id}`) ? "卸载中" : "卸载"}</button>` : ""}
             </div>
           </article>`;
         }).join("") || `<div class="empty">当前没有套件。点击右上角导入包含 suite.json 的目录。</div>`}
@@ -751,8 +772,8 @@ function renderCapabilityApps(): string {
             <div class="resource-actions">
               <span class="source-badge ${customApp.source}">${escapeHtml(capabilitySourceLabel(customApp.source))}</span>
               ${resourceOpenButton("app", customApp.id)}
-              ${customApp.source === "local" ? `<button type="button" class="ghost compact upgrade-custom-app" data-app-id="${escapeHtml(customApp.id)}">升级</button>` : ""}
-              ${customApp.source === "local" ? `<button type="button" class="danger compact remove-custom-app" data-app-id="${escapeHtml(customApp.id)}" ${inUseBy ? "disabled" : ""}>卸载</button>` : ""}
+              ${customApp.source === "local" ? `<button type="button" class="ghost compact upgrade-custom-app" data-app-id="${escapeHtml(customApp.id)}" ${pendingAttr(`upgrade-custom-app:${customApp.id}`)}>${actionPending(`upgrade-custom-app:${customApp.id}`) ? "升级中" : "升级"}</button>` : ""}
+              ${customApp.source === "local" ? `<button type="button" class="danger compact remove-custom-app" data-app-id="${escapeHtml(customApp.id)}" ${pendingAttr(`remove-custom-app:${customApp.id}`, Boolean(inUseBy))}>${actionPending(`remove-custom-app:${customApp.id}`) ? "卸载中" : "卸载"}</button>` : ""}
             </div>
           </article>`;
         }).join("") || `<div class="empty">当前没有自定义应用。点击右上角导入包含 app.json 的目录。</div>`}
@@ -826,6 +847,7 @@ function renderSkills(): string {
   const marketCount = snapshot.skills.filter((skill) => skill.source === "market").length;
   const builtinCount = snapshot.skills.filter((skill) => skill.source === "builtin").length;
   const visibleSkills = snapshot.skills.filter((skill) => marketSkillMatches(skill));
+  const reviewRules = snapshot.config.runtime.skillReviewRules ?? [];
   return `
     <section class="metrics">
       <article><span>全部 Skills</span><strong>${snapshot.skills.length}</strong></article>
@@ -842,6 +864,20 @@ function renderSkills(): string {
     ], marketSource, "data-market-source-tab")}
     <section class="panel market-panel">
       <div class="panel-title"><span>LOCAL SKILL MARKET</span><small>${snapshot.skills.length} available</small></div>
+      <div class="skill-review-rules">
+        <div>
+          <strong>Skill 规则校验</strong>
+          <small>导入本地 Skill 后自动校验；也可在列表中手动触发。规则以自然语言保存，勾选即生效。</small>
+        </div>
+        <div class="skill-review-rule-list">
+          ${reviewRules.map((rule) => `
+            <label class="skill-review-rule">
+              <input type="checkbox" data-skill-review-rule="${escapeHtml(rule.id)}" ${rule.enabled ? "checked" : ""} />
+              <span><strong>${escapeHtml(rule.title)}</strong><small>${escapeHtml(rule.rule)}</small></span>
+            </label>
+          `).join("") || `<div class="empty compact-empty">当前没有 Skill 校验规则。</div>`}
+        </div>
+      </div>
       <div class="market-toolbar">
         <input id="market-search" type="search" value="${escapeHtml(marketSearch)}" placeholder="搜索 Skill 名称或描述" />
         <select id="market-source">
@@ -851,11 +887,13 @@ function renderSkills(): string {
           <option value="builtin" ${marketSource === "builtin" ? "selected" : ""}>应用内置</option>
           <option value="unused" ${marketSource === "unused" ? "selected" : ""}>未授权给任何 Bot</option>
         </select>
-        <button class="ghost" id="market-sync" ${snapshot.config.skillMarket.enabled && snapshot.config.skillMarket.repositoryUrl ? "" : "disabled"}>同步 Git 市场</button>
+        <button class="ghost" id="market-sync" ${pendingAttr("market-sync", !(snapshot.config.skillMarket.enabled && snapshot.config.skillMarket.repositoryUrl))}>${actionPending("market-sync") ? "同步中" : "同步 Git 市场"}</button>
       </div>
       <div class="market-skill-list">
         ${visibleSkills.map((skill) => {
           const inUseBy = snapshot.config.bots.filter((bot) => bot.skillNames.includes(skill.name)).map((bot) => bot.name).join("、");
+          const review = skillReviewResults[skill.name];
+          const fixableRuleIds = review?.findings.filter((finding) => finding.status === "failed" && finding.autoFixAvailable).map((finding) => finding.ruleId) ?? [];
           return `
           <article class="market-skill-row" data-preview-skill="${escapeHtml(skill.name)}" data-market-search="${escapeHtml(`${skill.name} ${skill.description}`.toLowerCase())}" data-market-source="${skill.source}" data-market-unused="${snapshot.config.bots.some((bot) => bot.skillNames.includes(skill.name)) ? "false" : "true"}">
             <div class="skill-glyph">${escapeHtml(skill.name.slice(0, 2).toUpperCase())}</div>
@@ -863,11 +901,14 @@ function renderSkills(): string {
               <strong>${escapeHtml(skill.name)}</strong>
               <p>${escapeHtml(skill.description || "未提供描述")}</p>
               <small>${escapeHtml(inUseBy || "未授权给任何 Bot")}</small>
+              ${review ? `<small class="skill-review-status ${review.status}">规则校验：${escapeHtml(review.summary)}</small>` : ""}
             </div>
             <div class="resource-actions">
               <span class="source-badge ${skill.source}">${skillSourceLabel(skill.source)}</span>
+              <button type="button" class="ghost compact review-skill" data-name="${escapeHtml(skill.name)}" ${pendingAttr(`review-skill:${skill.name}`)}>${actionPending(`review-skill:${skill.name}`) ? "校验中" : "规则校验"}</button>
+              ${fixableRuleIds.length > 0 ? `<button type="button" class="primary compact apply-skill-review-fix" data-name="${escapeHtml(skill.name)}" data-rule-ids="${escapeHtml(fixableRuleIds.join(","))}" ${pendingAttr(`apply-skill-review-fix:${skill.name}`, skill.source !== "local")}>${actionPending(`apply-skill-review-fix:${skill.name}`) ? "修改中" : "一键修改"}</button>` : ""}
               ${resourceOpenButton("skill", skill.name)}
-              ${skill.source === "local" ? `<button class="danger remove-local-skill" data-name="${escapeHtml(skill.name)}" ${inUseBy ? "disabled" : ""} title="${inUseBy ? `正在被 ${escapeHtml(inUseBy)} 使用，先取消 Bot 授权后才能删除` : "删除本地 Skill"}">删除</button>` : ""}
+              ${skill.source === "local" ? `<button class="danger remove-local-skill" data-name="${escapeHtml(skill.name)}" ${pendingAttr(`remove-local-skill:${skill.name}`, Boolean(inUseBy))} title="${inUseBy ? `正在被 ${escapeHtml(inUseBy)} 使用，先取消 Bot 授权后才能删除` : "删除本地 Skill"}">${actionPending(`remove-local-skill:${skill.name}`) ? "删除中" : "删除"}</button>` : ""}
             </div>
           </article>`;
         }).join("") || `<div class="empty">${snapshot.skills.length === 0 ? "当前没有可用 Skill。" : "当前筛选条件下没有 Skill。"}</div>`}
@@ -917,7 +958,7 @@ function renderCustomAppManifestEditor(value: CustomAppPreview): string {
         <label class="command-wide"><span>总结提示词</span><textarea id="custom-app-processing-prompt" rows="3">${escapeHtml(processing.prompt ?? "")}</textarea></label>
       </div>
       <div class="form-actions inline-actions">
-        <button type="button" class="primary" id="save-custom-app-processing">保存回复处理配置</button>
+        <button type="button" class="primary" id="save-custom-app-processing" ${pendingAttr(`save-custom-app-processing:${preview.app.id}`)}>${actionPending(`save-custom-app-processing:${preview.app.id}`) ? "保存中" : "保存回复处理配置"}</button>
       </div>
     </section>
     <section class="manifest-editor-panel">
@@ -927,10 +968,10 @@ function renderCustomAppManifestEditor(value: CustomAppPreview): string {
         <span><strong>入口</strong>${escapeHtml(app.entry.type)}</span>
         <span><strong>文件</strong>${value.files.length} files</span>
       </div>
-      ${canEdit ? "" : `<label class="manifest-copy-control"><span>复制为本地应用 ID</span><input id="manifest-copy-id" value="${escapeHtml(suggestedId)}" /><button type="button" class="ghost" id="copy-custom-app-template">复制模板</button></label>`}
+      ${canEdit ? "" : `<label class="manifest-copy-control"><span>复制为本地应用 ID</span><input id="manifest-copy-id" value="${escapeHtml(suggestedId)}" /><button type="button" class="ghost" id="copy-custom-app-template" ${pendingAttr(`copy-custom-app-template:${preview.app.id}`)}>${actionPending(`copy-custom-app-template:${preview.app.id}`) ? "复制中" : "复制模板"}</button></label>`}
       <label><span>app.json</span><textarea id="manifest-editor-text" spellcheck="false">${escapeHtml(value.manifest)}</textarea></label>
       <div class="form-actions inline-actions">
-        ${canEdit ? `<button type="button" class="primary" id="save-custom-app-manifest">保存 manifest</button>` : `<button type="button" class="primary" id="save-custom-app-manifest" disabled>内置模板需先复制</button>`}
+        ${canEdit ? `<button type="button" class="primary" id="save-custom-app-manifest" ${pendingAttr(`save-custom-app-manifest:${preview.app.id}`)}>${actionPending(`save-custom-app-manifest:${preview.app.id}`) ? "保存中" : "保存 manifest"}</button>` : `<button type="button" class="primary" id="save-custom-app-manifest" disabled>内置模板需先复制</button>`}
         ${resourceOpenButton("app", app.id)}
       </div>
       <details>
@@ -970,10 +1011,10 @@ function renderSuiteManifestEditor(value: SuitePreview): string {
         <span><strong>发布者</strong>${escapeHtml(suite.publisher || "未声明")}</span>
         <span><strong>标签</strong>${escapeHtml(suite.tags.join("、") || "无")}</span>
       </div>
-      ${canEdit ? "" : `<label class="manifest-copy-control"><span>复制为本地套件 ID</span><input id="manifest-copy-id" value="${escapeHtml(suggestedId)}" /><button type="button" class="ghost" id="copy-suite-template">复制模板</button></label>`}
+      ${canEdit ? "" : `<label class="manifest-copy-control"><span>复制为本地套件 ID</span><input id="manifest-copy-id" value="${escapeHtml(suggestedId)}" /><button type="button" class="ghost" id="copy-suite-template" ${pendingAttr(`copy-suite-template:${preview.suite.id}`)}>${actionPending(`copy-suite-template:${preview.suite.id}`) ? "复制中" : "复制模板"}</button></label>`}
       <label><span>suite.json</span><textarea id="manifest-editor-text" spellcheck="false">${escapeHtml(value.manifest)}</textarea></label>
       <div class="form-actions inline-actions">
-        ${canEdit ? `<button type="button" class="primary" id="save-suite-manifest">保存 manifest</button>` : `<button type="button" class="primary" id="save-suite-manifest" disabled>内置模板需先复制</button>`}
+        ${canEdit ? `<button type="button" class="primary" id="save-suite-manifest" ${pendingAttr(`save-suite-manifest:${preview.suite.id}`)}>${actionPending(`save-suite-manifest:${preview.suite.id}`) ? "保存中" : "保存 manifest"}</button>` : `<button type="button" class="primary" id="save-suite-manifest" disabled>内置模板需先复制</button>`}
         ${resourceOpenButton("suite", suite.id)}
       </div>
       <details>
@@ -1073,9 +1114,10 @@ function renderScheduledTaskVisibility(bot: BotConfig, task: ScheduledTask): str
       ? `${new Date(lastRun.startedAt).toLocaleString()} / ${runStatusLabel(lastRun.status)}`
       : "未运行";
   const retryText = task.retryAt ? new Date(task.retryAt).toLocaleString() : "无";
+  const running = scheduledTaskIsRunning(bot.id, task.id);
   return `<div class="run-detail-content">
     <div class="task-quick-actions">
-      <button type="button" class="primary compact run-scheduled-task" data-bot-id="${escapeHtml(bot.id)}" data-task-id="${escapeHtml(task.id)}" ${task.enabled ? "" : "disabled"}>立即执行已保存任务</button>
+      <button type="button" class="primary compact run-scheduled-task" data-bot-id="${escapeHtml(bot.id)}" data-task-id="${escapeHtml(task.id)}" ${task.enabled && !running ? "" : "disabled"}>${running ? "执行中" : "立即执行已保存任务"}</button>
       <small>${task.enabled ? "执行当前已保存配置；未保存的编辑内容不会参与本次运行。" : "任务停用时不能立即执行。"}</small>
     </div>
     <div class="session-meta task-visibility-meta">
@@ -1292,6 +1334,7 @@ function renderManual(): string {
           <section>
             <h3>运行台</h3>
             <p>运行台显示在线 Bot、可用 Skills、运行中任务和排队任务。点击 Bot 可查看该 Bot 的独立日志，并按日志等级筛选。</p>
+            <p>“对话列表”需要先在 Bot 编辑弹窗的“能力”分组显式授权“飞书对话列表诊断”。授权后，运行台会用该 Bot 的 bot 身份获取飞书群聊和私聊列表；选中对话后只按 <code>chat_id</code> 关联本机已有会话记录，不会额外拉取远端消息正文。群聊可按发送者分组，也可合并为时间线。</p>
             <p>收到 IM 消息后，应用会尽量给原消息添加处理中标记；平台不支持时会静默跳过。处理完成后回复结果。多人同时提问时，超出并发上限的任务会排队。</p>
             <p>如果某个群成员 @ 飞书机器人后只看到平台提示“需要机器人主人的允许”，且运行台没有“收到飞书消息”，说明消息未到达 QuarkfanTools，本地监听和模型不会参与处理。请检查飞书应用是否已发布，且可用范围包含该群成员或所在组织。</p>
           </section>
@@ -1310,6 +1353,20 @@ function renderManual(): string {
           <section>
             <h3>版本与帮助</h3>
             <p>左下角版本号可查看更新记录。配置项旁边的 <code>?</code> 可打开单项说明。左上角 Logo 可随时重新打开本手册。</p>
+          </section>
+          <section class="danger-zone manual-support-transfer">
+            <h3>支持排查：完整配置导出 / 导入</h3>
+            <p>这里的完整配置导出用于用户明确授权后的深度排查和复现。导出的 JSON 不做脱敏，会包含 MODEL PROVIDER API Key、飞书 App Secret、企业微信 Bot Secret、Skill 市场 Token、MCP 环境变量等配置中的敏感值。</p>
+            <p>导出内容覆盖当前完整配置：模型 Provider、Bot、飞书/企业微信历史配置、飞书知识连接器、投递路由、Skill 授权、能力授权、命令映射、定时任务定义、MCP 服务、Skill 市场、界面与运行时设置等都会一并导出。导入后会覆盖本机当前配置，并让你这边能按同一配置排查问题。</p>
+            <p>导出不包含飞书用户态 OAuth 状态、lark-cli HOME、Keychain 降级密钥、会话 workspace、文件缓存、日志、Skill/自定义应用/套件目录内容。导入后如需读取飞书资料，仍可能要在目标机器重新完成用户态 OAuth 或补齐本地资源目录。</p>
+            <div class="config-warning">
+              <strong>高风险提醒</strong>
+              <small>该文件可被他人用于复现或冒用配置、消耗模型额度、连接对应 IM / MCP / Skill 市场服务。只通过可信渠道发给明确可信的支持人员；排查完成后删除文件，必要时轮换相关密钥。</small>
+            </div>
+            <div class="form-actions inline-actions">
+              <button type="button" class="danger" id="export-full-config">导出完整配置</button>
+              <button type="button" class="ghost" id="import-full-config">导入完整配置</button>
+            </div>
           </section>
         </div>
       </section>
@@ -1339,6 +1396,11 @@ function scheduledTaskRuns(botId: string, taskId: string, limit = 6): ScheduledT
     .filter((run) => run.botId === botId && run.taskId === taskId)
     .sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt))
     .slice(0, limit);
+}
+
+function scheduledTaskIsRunning(botId: string, taskId: string): boolean {
+  return (snapshot.activeScheduledTasks ?? []).some((run) => run.botId === botId && run.taskId === taskId)
+    || actionPending(`scheduled-run:${botId}:${taskId}`);
 }
 
 function scheduledTaskDeliveryLabel(bot: BotConfig, task: ScheduledTask): string {
@@ -1389,27 +1451,27 @@ function renderStorage(): string {
       <div class="panel storage-card">
         <div class="panel-title"><span>EXPIRED SESSION CLEANUP</span><small>24 小时无活动</small></div>
         <p>清理已过期会话的独立 workspace、消息附件和 Claude 会话记录。不会删除机器人配置、飞书授权或用户导入的 Skills。</p>
-        <button class="ghost" id="clear-expired" ${storage.expiredSessionCount === 0 ? "disabled" : ""}>清理 ${storage.expiredSessionCount} 个过期会话</button>
+        <button class="ghost" id="clear-expired" ${pendingAttr("clear-expired", storage.expiredSessionCount === 0)}>${actionPending("clear-expired") ? "清理中" : `清理 ${storage.expiredSessionCount} 个过期会话`}</button>
       </div>
       <div class="panel storage-card">
         <div class="panel-title"><span>FILE CACHE</span><small>${formatBytes(storage.cacheBytes)}</small></div>
         <p>清理应用级内容哈希缓存。缓存用于复用飞书下载的大文件和 Agent 生成文件；清理后不会删除会话记录，但后续需要时会重新下载或生成。</p>
-        <div class="form-actions inline-actions"><button class="ghost" id="repair-file-cache" ${storage.cacheBytes === 0 ? "disabled" : ""}>校验缓存索引</button><button class="ghost" id="clear-file-cache" ${storage.cacheBytes === 0 ? "disabled" : ""}>清理文件缓存</button></div>
+        <div class="form-actions inline-actions"><button class="ghost" id="repair-file-cache" ${pendingAttr("repair-file-cache", storage.cacheBytes === 0)}>${actionPending("repair-file-cache") ? "校验中" : "校验缓存索引"}</button><button class="ghost" id="clear-file-cache" ${pendingAttr("clear-file-cache", storage.cacheBytes === 0)}>${actionPending("clear-file-cache") ? "清理中" : "清理文件缓存"}</button></div>
       </div>
       <div class="panel storage-card">
         <div class="panel-title"><span>BACKFILL CURSORS</span><small>${formatBytes(storage.messageCursorBytes)}</small></div>
         <p>历史补处理 Beta 游标记录每个 Bot 最后看到的飞书 chat 消息位置。清理后不会删除会话或缓存，但断网恢复补处理会失去起点，需要重新收到消息后再建立游标。</p>
-        <button class="ghost" id="clear-message-cursors" ${storage.messageCursorBytes === 0 ? "disabled" : ""}>清理补处理 Beta 游标</button>
+        <button class="ghost" id="clear-message-cursors" ${pendingAttr("clear-message-cursors", storage.messageCursorBytes === 0)}>${actionPending("clear-message-cursors") ? "清理中" : "清理补处理 Beta 游标"}</button>
       </div>
       <div class="panel storage-card">
         <div class="panel-title"><span>CUSTOM APP ARTIFACTS</span><small>${storage.customAppArtifactCount} workspaces</small></div>
         <p>清理自定义应用运行产物，例如微信读取流程生成的窗口截图和临时识别文件。清理不会删除本地自定义应用、内置模板、Bot 配置或能力授权。</p>
-        <div class="form-actions inline-actions"><button class="ghost" id="clear-expired-custom-app-artifacts" ${storage.expiredCustomAppArtifactCount === 0 ? "disabled" : ""}>清理 ${storage.expiredCustomAppArtifactCount} 个过期产物</button><button class="ghost" id="clear-custom-app-artifacts" ${storage.customAppArtifactCount === 0 ? "disabled" : ""}>清理全部应用产物</button></div>
+        <div class="form-actions inline-actions"><button class="ghost" id="clear-expired-custom-app-artifacts" ${pendingAttr("clear-expired-custom-app-artifacts", storage.expiredCustomAppArtifactCount === 0)}>${actionPending("clear-expired-custom-app-artifacts") ? "清理中" : `清理 ${storage.expiredCustomAppArtifactCount} 个过期产物`}</button><button class="ghost" id="clear-custom-app-artifacts" ${pendingAttr("clear-custom-app-artifacts", storage.customAppArtifactCount === 0)}>${actionPending("clear-custom-app-artifacts") ? "清理中" : "清理全部应用产物"}</button></div>
       </div>
       <div class="panel storage-card danger-zone">
         <div class="panel-title"><span>ALL SESSION DATA</span><small>不可恢复</small></div>
         <p>清理全部会话上下文、workspace 和已下载消息附件。文件缓存需单独清理；机器人配置、飞书授权与用户 Skills 会保留。</p>
-        <button class="danger" id="clear-all-storage">清理全部会话数据</button>
+        <button class="danger" id="clear-all-storage" ${pendingAttr("clear-all-storage")}>${actionPending("clear-all-storage") ? "清理中" : "清理全部会话数据"}</button>
       </div>
     </section>
     <section class="page-tab-panel ${activeStorageSection === "sessions" ? "active" : ""}">
@@ -1423,7 +1485,7 @@ function renderStorage(): string {
               <button class="ghost session-view" data-id="${escapeHtml(session.id)}">查看</button>
             </div>`).join("") || `<div class="empty">当前没有连续会话存储。</div>`}
         </div>
-        <button class="ghost" id="clear-selected" ${storage.sessions.length === 0 ? "disabled" : ""}>清理所选会话</button>
+        <button class="ghost" id="clear-selected" ${pendingAttr("clear-selected", storage.sessions.length === 0)}>${actionPending("clear-selected") ? "清理中" : "清理所选会话"}</button>
       </div>
     </section>
     <section class="panel scheduled-runs-panel page-tab-panel ${activeStorageSection === "artifacts" ? "active" : ""}">
@@ -1464,7 +1526,7 @@ function renderStorage(): string {
               <small>${escapeHtml(entry.label)}${entry.freshnessKey ? ` / ${escapeHtml(entry.freshnessKey)}` : ""}${entry.cachedAt ? ` / cached ${escapeHtml(new Date(entry.cachedAt).toLocaleDateString())}` : ""}</small>
               <small class="diagnostic-line ${escapeHtml(entry.freshness.status)}">${escapeHtml(cacheFreshnessLabel(entry.freshness))}</small>
             </div>
-            <button type="button" class="danger compact remove-cache-entry" data-cache-key="${escapeHtml(entry.cacheKey)}">删除缓存</button>
+            <button type="button" class="danger compact remove-cache-entry" data-cache-key="${escapeHtml(entry.cacheKey)}" ${pendingAttr(`remove-cache-entry:${entry.cacheKey}`)}>${actionPending(`remove-cache-entry:${entry.cacheKey}`) ? "删除中" : "删除缓存"}</button>
           </article>`).join("") || `<div class="empty">${storage.cacheEntries.length === 0 ? "当前没有可展示的文件缓存索引。消息附件或受控文件 helper 命中后会在这里出现。" : "当前筛选条件下没有缓存索引。"}</div>`}
       </div>
     </section>
@@ -1508,12 +1570,12 @@ function renderScheduledCenter(): string {
   const tasks = snapshot.config.bots.flatMap((bot) => (bot.scheduledTasks ?? []).map((task) => ({ bot, task })));
   const enabled = tasks.filter((item) => item.task.enabled).length;
   const paused = tasks.filter((item) => item.task.pausedReason).length;
-  const failed = tasks.filter((item) => item.task.lastStatus === "failed").length;
+  const activeScheduledTasks = snapshot.activeScheduledTasks ?? [];
   return `
     <section class="metrics">
       <article><span>定时任务</span><strong>${tasks.length}</strong></article>
       <article><span>启用</span><strong>${enabled}</strong></article>
-      <article><span>失败</span><strong>${failed}</strong></article>
+      <article><span>正在执行中</span><strong>${activeScheduledTasks.length}</strong></article>
       <article><span>暂停</span><strong>${paused}</strong></article>
     </section>
     ${pageTabs([
@@ -1522,8 +1584,19 @@ function renderScheduledCenter(): string {
     ], activeScheduledSection, "data-scheduled-section")}
     <section class="panel scheduled-runs-panel page-tab-panel ${activeScheduledSection === "tasks" ? "active" : ""}">
       <div class="panel-title"><span>SCHEDULED TASKS</span><small>${enabled} enabled</small></div>
+      <div class="active-scheduled-list">
+        <strong>正在执行中</strong>
+        ${activeScheduledTasks.length > 0 ? activeScheduledTasks.map((run) => `
+          <div class="active-scheduled-row">
+            <span>${escapeHtml(run.taskName)}</span>
+            <small>${escapeHtml(run.botName)} / ${run.trigger === "manual" ? "手动触发" : "计划触发"} / ${escapeHtml(new Date(run.startedAt).toLocaleString())}</small>
+          </div>`).join("") : `<small>当前没有正在执行的定时任务。</small>`}
+      </div>
       <div class="scheduled-task-list">
-        ${tasks.map(({ bot, task }, index) => `
+        ${tasks.map(({ bot, task }, index) => {
+          const running = activeScheduledTasks.some((run) => run.botId === bot.id && run.taskId === task.id);
+          const pending = actionPending(`scheduled-run:${bot.id}:${task.id}`);
+          return `
           <article class="scheduled-task-list-row">
             <div>
               <strong>${escapeHtml(task.name)}</strong>
@@ -1533,10 +1606,11 @@ function renderScheduledCenter(): string {
             </div>
             <div class="scheduled-task-list-actions">
               <button type="button" class="ghost compact scheduled-task-observability" data-bot-id="${escapeHtml(bot.id)}" data-task-id="${escapeHtml(task.id)}">状态/日志</button>
-              <button type="button" class="ghost compact run-scheduled-task" data-bot-id="${escapeHtml(bot.id)}" data-task-id="${escapeHtml(task.id)}" ${task.enabled ? "" : "disabled"}>立即执行</button>
+              <button type="button" class="ghost compact run-scheduled-task" data-bot-id="${escapeHtml(bot.id)}" data-task-id="${escapeHtml(task.id)}" ${task.enabled && !running && !pending ? "" : "disabled"}>${running || pending ? "执行中" : "立即执行"}</button>
               <button type="button" class="ghost compact scheduled-edit-bot" data-bot-id="${escapeHtml(bot.id)}" data-task-id="${escapeHtml(task.id)}" data-task-index="${index}">编辑</button>
             </div>
-          </article>`).join("") || `<div class="empty">当前没有定时任务。进入配置页打开 Bot 后可以新增。</div>`}
+          </article>`;
+        }).join("") || `<div class="empty">当前没有定时任务。进入配置页打开 Bot 后可以新增。</div>`}
       </div>
     </section>
     <div class="page-tab-panel ${activeScheduledSection === "runs" ? "active" : ""}">${renderScheduledRunHistory()}</div>
@@ -1560,6 +1634,144 @@ function cacheFreshnessLabel(freshness: StorageStats["cacheEntries"][number]["fr
   return `${prefix} / ${freshness.reason}`;
 }
 
+function larkChatTypeLabel(type: LarkChatListItem["type"]): string {
+  if (type === "group") return "群聊";
+  if (type === "p2p") return "私聊";
+  return "未知";
+}
+
+function larkChatSessionKey(botId: string, chatId: string): string {
+  return `${botId}:${chatId}`;
+}
+
+function sessionSenderLabel(conversationKey: string): string {
+  const index = conversationKey.indexOf(":");
+  return index >= 0 ? conversationKey.slice(index + 1) || "unknown" : "私聊";
+}
+
+function eventLevel(event: SessionTranscriptEvent): LogEntry["level"] {
+  if (event.type === "error") return "error";
+  if (event.type === "reply") return "success";
+  return "info";
+}
+
+function sessionEvents(detail: StorageSessionDetail): Array<SessionTranscriptEvent & { messageId: string; conversationKey: string }> {
+  return detail.transcript.flatMap((turn) => {
+    const events = turn.events?.length ? turn.events : [
+      { time: turn.time, type: "received" as const, title: "接收消息", body: turn.user },
+      { time: turn.time, type: "reply" as const, title: "最终回复", body: turn.assistant }
+    ];
+    return events.map((event) => ({ ...event, messageId: turn.messageId, conversationKey: detail.conversationKey }));
+  });
+}
+
+function visibleChatEvents(detail: StorageSessionDetail): Array<SessionTranscriptEvent & { messageId: string; conversationKey: string }> {
+  return sessionEvents(detail).filter((event) =>
+    (larkChatEventFilter === "all" || event.type === larkChatEventFilter) &&
+    (larkChatLevelFilter === "all" || eventLevel(event) === larkChatLevelFilter)
+  );
+}
+
+function renderChatEvent(event: SessionTranscriptEvent & { messageId: string; conversationKey: string }): string {
+  const level = eventLevel(event);
+  return `<article class="session-event ${escapeHtml(event.type)}" data-log-level="${escapeHtml(level)}">
+    <div class="session-event-head">
+      <strong>${escapeHtml(event.title)}</strong>
+      <time>${escapeHtml(new Date(event.time).toLocaleString())}</time>
+    </div>
+    <small class="session-event-meta">${escapeHtml(event.conversationKey)} / ${escapeHtml(event.messageId)} / ${escapeHtml(level)}</small>
+    <pre>${escapeHtml(event.body)}</pre>
+  </article>`;
+}
+
+function renderLarkChatTimeline(details: StorageSessionDetail[]): string {
+  if (details.length === 0) return `<div class="empty">该对话暂未匹配到本地会话记录。只有 Bot 实际处理过的消息才会出现在这里。</div>`;
+  if (larkChatTimelineMode === "merged") {
+    const events = details.flatMap(sessionEvents)
+      .filter((event) => (larkChatEventFilter === "all" || event.type === larkChatEventFilter) && (larkChatLevelFilter === "all" || eventLevel(event) === larkChatLevelFilter))
+      .sort((a, b) => Date.parse(a.time) - Date.parse(b.time));
+    return `<div class="session-timeline merged-chat-timeline">
+      ${events.map(renderChatEvent).join("") || `<div class="empty">当前筛选条件下没有时间线事件。</div>`}
+    </div>`;
+  }
+  return `<div class="chat-session-groups">
+    ${details.map((detail) => {
+      const events = visibleChatEvents(detail);
+      return `<section class="chat-session-group">
+        <div class="session-turn-head">
+          <strong>${escapeHtml(sessionSenderLabel(detail.conversationKey))}</strong>
+          <time>${escapeHtml(new Date(detail.updatedAt).toLocaleString())}</time>
+        </div>
+        <small class="session-event-meta">${escapeHtml(detail.conversationKey)} / Claude ${escapeHtml(detail.sessionId)}</small>
+        ${events.map(renderChatEvent).join("") || `<div class="empty">当前筛选条件下没有该发送者的事件。</div>`}
+      </section>`;
+    }).join("")}
+  </div>`;
+}
+
+function renderLarkChatPanel(selectedBot: BotConfig | undefined): string {
+  if (!selectedBot) return `<div class="empty">请先配置机器人。</div>`;
+  if ((selectedBot.provider ?? "lark") !== "lark") return `<div class="empty">当前只支持飞书 Bot 的对话列表诊断。</div>`;
+  if (!botCanViewLarkChatList(selectedBot)) {
+    return `<div class="empty">该 Bot 未授权“飞书对话列表诊断”。请到 Bot 编辑弹窗的“能力”分组中显式勾选后再使用。</div>`;
+  }
+  const status = larkChatListStatus[selectedBot.id];
+  const chats = status?.result?.chats ?? [];
+  const selected = selectedLarkChat?.botId === selectedBot.id
+    ? chats.find((chat) => chat.chatId === selectedLarkChat?.chatId)
+    : undefined;
+  const details = selected ? larkChatSessionDetails[larkChatSessionKey(selectedBot.id, selected.chatId)] ?? [] : [];
+  return `
+    <div class="lark-chat-console">
+      <div class="run-history-toolbar">
+        <button type="button" class="ghost" id="refresh-lark-chat-list" ${pendingAttr(`lark-chat-list:${selectedBot.id}`)}>${actionPending(`lark-chat-list:${selectedBot.id}`) ? "获取中" : "刷新对话列表"}</button>
+        <small>${status ? escapeHtml(status.text) : "使用 bot 身份调用 lark-cli im +chat-list；只展示 Bot 可见对话。"}</small>
+      </div>
+      <div class="lark-chat-layout">
+        <div class="lark-chat-list">
+          ${chats.map((chat) => `
+            <button type="button" class="lark-chat-row ${selected?.chatId === chat.chatId ? "active" : ""}" data-lark-chat-id="${escapeHtml(chat.chatId)}">
+              <strong>${escapeHtml(chat.name)}</strong>
+              <small>${escapeHtml(larkChatTypeLabel(chat.type))} / ${escapeHtml(chat.chatId)}</small>
+              <time>${escapeHtml(chat.lastMessageAt ? new Date(chat.lastMessageAt).toLocaleString() : "无最近消息时间")}</time>
+            </button>`).join("") || `<div class="empty">${status ? "当前没有获取到飞书对话。" : "点击刷新后获取当前 Bot 所在对话。"}</div>`}
+        </div>
+        <div class="lark-chat-detail">
+          ${selected ? `
+            <div class="session-detail-toolbar">
+              <select id="lark-chat-mode">
+                <option value="grouped" ${larkChatTimelineMode === "grouped" ? "selected" : ""}>按发送者分组</option>
+                <option value="merged" ${larkChatTimelineMode === "merged" ? "selected" : ""}>合并时间线</option>
+              </select>
+              <select id="lark-chat-event-filter">
+                <option value="all" ${larkChatEventFilter === "all" ? "selected" : ""}>全部事件</option>
+                <option value="received" ${larkChatEventFilter === "received" ? "selected" : ""}>接收消息</option>
+                <option value="progress" ${larkChatEventFilter === "progress" ? "selected" : ""}>Agent 过程</option>
+                <option value="notice" ${larkChatEventFilter === "notice" ? "selected" : ""}>提示</option>
+                <option value="reply" ${larkChatEventFilter === "reply" ? "selected" : ""}>最终回复</option>
+                <option value="error" ${larkChatEventFilter === "error" ? "selected" : ""}>错误</option>
+              </select>
+              <select id="lark-chat-level-filter">
+                <option value="all" ${larkChatLevelFilter === "all" ? "selected" : ""}>全部等级</option>
+                <option value="info" ${larkChatLevelFilter === "info" ? "selected" : ""}>信息</option>
+                <option value="success" ${larkChatLevelFilter === "success" ? "selected" : ""}>成功</option>
+                <option value="warn" ${larkChatLevelFilter === "warn" ? "selected" : ""}>警告</option>
+                <option value="error" ${larkChatLevelFilter === "error" ? "selected" : ""}>错误</option>
+              </select>
+            </div>
+            <div class="session-meta">
+              <span><strong>对话</strong>${escapeHtml(selected.name)}</span>
+              <span><strong>类型</strong>${escapeHtml(larkChatTypeLabel(selected.type))}</span>
+              <span><strong>Chat ID</strong>${escapeHtml(selected.chatId)}</span>
+              <span><strong>本地会话</strong>${details.length}</span>
+            </div>
+            ${renderLarkChatTimeline(details)}
+          ` : `<div class="empty">选择左侧对话后，会按 chat_id 关联展示本地会话时间线。</div>`}
+        </div>
+      </div>
+    </div>`;
+}
+
 function renderConsole(): string {
   const selectedBot = snapshot.config.bots.find((bot) => bot.id === selectedBotId) ?? snapshot.config.bots[0];
   if (selectedBot && selectedBotId !== selectedBot.id) selectedBotId = selectedBot.id;
@@ -1575,7 +1787,8 @@ function renderConsole(): string {
     </section>
     ${pageTabs([
       { id: "bots", label: "机器人", meta: `${snapshot.config.bots.length} 个` },
-      { id: "logs", label: "执行日志", meta: `${botLogs.length} 条` }
+      { id: "logs", label: "执行日志", meta: `${botLogs.length} 条` },
+      { id: "chats", label: "对话列表", meta: selectedBot ? (larkChatListStatus[selectedBot.id]?.result?.chats.length ?? 0).toString() : "0" }
     ], activeConsoleSection, "data-console-section")}
     <section class="workspace">
       <div class="panel skill-panel page-tab-panel ${activeConsoleSection === "bots" ? "active" : ""}">
@@ -1621,6 +1834,13 @@ function renderConsole(): string {
               <div><strong>${escapeHtml(entry.message)}</strong>${entry.detail ? `<pre>${escapeHtml(entry.detail)}</pre>` : ""}</div>
             </div>`).join("") || `<div class="empty">${selectedBot ? "当前筛选条件下没有该机器人的日志。" : "请先配置机器人。"}</div>`}
         </div>
+      </div>
+      <div class="panel log-panel page-tab-panel ${activeConsoleSection === "chats" ? "active" : ""}">
+        <div class="panel-title log-title">
+          <span>${selectedBot ? `${escapeHtml(selectedBot.name)} / CHAT LIST` : "CHAT LIST"}</span>
+          <small>bot identity / local session timeline</small>
+        </div>
+        ${renderLarkChatPanel(selectedBot)}
       </div>
     </section>
   `;
@@ -1795,6 +2015,16 @@ function renderBotEditor(): string {
       </section>
       <section class="${sectionClass("capabilities")}" data-bot-editor-panel="capabilities">
       <div class="skill-access">
+        <div class="skill-access-heading"><span>运行台诊断能力</span><small>${bot.capabilityRefs?.filter((ref) => ref.kind === "runtime" && ref.enabled).length ?? 0} / 1 已授权</small></div>
+        <small>诊断能力只用于本机 UI，不进入 Agent、命令或定时任务。默认不授权给任何 Bot。</small>
+        <div class="skill-check-list">
+          <label class="check">
+            <input type="checkbox" data-edit-bot-runtime="${bot.id}" value="${LARK_CHAT_LIST_VIEWER_CAPABILITY_ID}" ${botHasCapability(bot, "runtime", LARK_CHAT_LIST_VIEWER_CAPABILITY_ID) ? "checked" : ""}/>
+            <span><strong>飞书对话列表诊断</strong><small>允许运行台用当前 Bot 的 bot 身份调用 lark-cli im +chat-list，并按 chat_id 关联本地会话时间线。</small></span>
+          </label>
+        </div>
+      </div>
+      <div class="skill-access">
         <div class="skill-access-heading"><span>允许访问的 MCP${helpButton("mcpAccess")}</span><small>${bot.capabilityRefs?.filter((ref) => ref.kind === "mcp" && ref.enabled).length ?? 0} / ${snapshot.config.mcpServers.length} 已授权</small></div>
         <small>MCP 服务是全局配置、本机运行的工具能力。勾选后可通过策略决定是否开放给 Agent、命令和定时任务。</small>
         <div class="skill-check-list">
@@ -1851,7 +2081,7 @@ function renderBotEditor(): string {
       <div class="form-actions bot-editor-actions">
         <button type="button" class="ghost oauth-bot provider-action provider-lark" data-id="${bot.id}">用户态 OAuth</button>
         <button type="button" class="danger remove-bot" data-id="${bot.id}">删除</button>
-        <button type="submit" class="primary">保存 Bot 配置</button>
+        <button type="submit" class="primary" ${pendingAttr(`save-bot:${bot.id}`)}>${actionPending(`save-bot:${bot.id}`) ? "保存中" : "保存 Bot 配置"}</button>
       </div>
           </div>
         </form>
@@ -1920,6 +2150,7 @@ function scheduledTaskTargetText(task: ScheduledTask): string {
 }
 
 function renderScheduledTaskSummary(bot: BotConfig, task: ScheduledTask, index: number): string {
+  const running = scheduledTaskIsRunning(bot.id, task.id);
   return `
     <article class="scheduled-task-list-row">
       <div>
@@ -1930,7 +2161,7 @@ function renderScheduledTaskSummary(bot: BotConfig, task: ScheduledTask, index: 
       </div>
       <div class="scheduled-task-list-actions">
         <button type="button" class="ghost compact scheduled-task-observability" data-bot-id="${escapeHtml(bot.id)}" data-task-id="${escapeHtml(task.id)}">状态/日志</button>
-        <button type="button" class="ghost compact run-scheduled-task" data-bot-id="${escapeHtml(bot.id)}" data-task-id="${escapeHtml(task.id)}" ${task.enabled ? "" : "disabled"}>立即执行</button>
+        <button type="button" class="ghost compact run-scheduled-task" data-bot-id="${escapeHtml(bot.id)}" data-task-id="${escapeHtml(task.id)}" ${task.enabled && !running ? "" : "disabled"}>${running ? "执行中" : "立即执行"}</button>
         <button type="button" class="ghost compact edit-scheduled-task" data-task-id="${escapeHtml(task.id)}">编辑</button>
         <button type="button" class="danger compact remove-scheduled-task" data-index="${index}">删除</button>
       </div>
@@ -1998,11 +2229,14 @@ function renderScheduledTaskEditor(bot: BotConfig, task: ScheduledTask, index: n
               <label class="command-wide"><span>暂停原因</span><input value="${escapeHtml(task.pausedReason ?? "")}" placeholder="暂停自动排期后显示" disabled /></label>
             </div>
           </div>
-          <div class="form-actions">
+          ${(() => {
+            const running = scheduledTaskIsRunning(bot.id, task.id);
+            return `<div class="form-actions">
             <button type="button" class="ghost" id="cancel-scheduled-task-editor">取消</button>
-            <button type="button" class="primary run-scheduled-task" data-bot-id="${escapeHtml(bot.id)}" data-task-id="${escapeHtml(task.id)}" ${task.enabled && !draftScheduledTaskIds.has(task.id) ? "" : "disabled"}>立即执行已保存任务</button>
-            <button type="button" class="primary" id="save-scheduled-task-editor">保存任务</button>
-          </div>
+            <button type="button" class="primary run-scheduled-task" data-bot-id="${escapeHtml(bot.id)}" data-task-id="${escapeHtml(task.id)}" ${task.enabled && !draftScheduledTaskIds.has(task.id) && !running ? "" : "disabled"}>${running ? "执行中" : "立即执行已保存任务"}</button>
+            <button type="button" class="primary" id="save-scheduled-task-editor" ${pendingAttr(`save-scheduled-task:${bot.id}:${task.id}`)}>${actionPending(`save-scheduled-task:${bot.id}:${task.id}`) ? "保存中" : "保存任务"}</button>
+          </div>`;
+          })()}
           <small class="form-hint">立即执行只运行已保存且启用的任务；新增草稿或刚修改的内容需要先保存。</small>
         </div>
       </section>
@@ -2137,7 +2371,7 @@ function renderConfig(): string {
           ${field("HTTPS Git 仓库", "marketRepositoryUrl", c.skillMarket.repositoryUrl, "url", "应用内置 Git 客户端，不依赖本机 Git；仅支持 HTTPS URL")}
           ${field("分支", "marketBranch", c.skillMarket.branch)}
           ${field("访问 Token（可选）", "marketToken", c.skillMarket.token, "password", "私有仓库使用；仅保存在本机配置")}
-          <div class="form-actions"><button type="button" class="ghost" id="sync-market" ${c.skillMarket.enabled && c.skillMarket.repositoryUrl ? "" : "disabled"}>立即同步技能市场</button></div>
+          <div class="form-actions"><button type="button" class="ghost" id="sync-market" ${pendingAttr("sync-market", !(c.skillMarket.enabled && c.skillMarket.repositoryUrl))}>${actionPending("sync-market") ? "同步中" : "立即同步技能市场"}</button></div>
         </div>
         <div class="panel config-panel page-tab-panel ${activeConfigSection === "mcp" ? "active" : ""}">
           <div class="panel-title"><span>MCP SERVERS ${helpButton("mcpServers")}</span><small>${c.mcpServers.length} configured</small></div>
@@ -2172,7 +2406,7 @@ function renderConfig(): string {
           <div class="form-actions"><button type="button" class="ghost" id="add-bot">新增机器人</button></div>
         </div>
       </section>
-      <div class="form-actions"><button type="submit" class="primary">保存配置</button></div>
+      <div class="form-actions"><button type="submit" class="primary" ${pendingAttr("save-config")}>${actionPending("save-config") ? "保存中" : "保存配置"}</button></div>
     </form>
   `;
 }
@@ -2244,16 +2478,19 @@ function bindEvents(): void {
     };
   });
   document.querySelector<HTMLButtonElement>("#import-skill")?.addEventListener("click", async () => {
-    snapshot = await window.quarkfanTools.importSkill();
-    render();
+    await withUiPending("import-skill", async () => {
+      snapshot = await window.quarkfanTools.importSkill();
+    });
   });
   document.querySelector<HTMLButtonElement>("#import-custom-app")?.addEventListener("click", async () => {
-    snapshot = await window.quarkfanTools.importCustomApp();
-    render();
+    await withUiPending("import-custom-app", async () => {
+      snapshot = await window.quarkfanTools.importCustomApp();
+    });
   });
   document.querySelector<HTMLButtonElement>("#import-suite")?.addEventListener("click", async () => {
-    snapshot = await window.quarkfanTools.importSuite();
-    render();
+    await withUiPending("import-suite", async () => {
+      snapshot = await window.quarkfanTools.importSuite();
+    });
   });
   document.querySelectorAll<HTMLButtonElement>("[data-capability-section]").forEach((button) => {
     button.onclick = () => {
@@ -2295,6 +2532,39 @@ function bindEvents(): void {
     marketSearch = (event.currentTarget as HTMLInputElement).value;
     filterMarketSkills();
   });
+  document.querySelectorAll<HTMLInputElement>("[data-skill-review-rule]").forEach((input) => {
+    input.onchange = async () => {
+      const ruleId = String(input.dataset.skillReviewRule ?? "");
+      const next = structuredClone(snapshot.config);
+      next.runtime.skillReviewRules = (next.runtime.skillReviewRules ?? []).map((rule) => rule.id === ruleId ? { ...rule, enabled: input.checked } : rule);
+      await withUiPending(`skill-review-rule:${ruleId}`, async () => {
+        snapshot = await window.quarkfanTools.saveConfig(next);
+      });
+    };
+  });
+  document.querySelectorAll<HTMLButtonElement>(".review-skill").forEach((button) => {
+    button.onclick = async (event) => {
+      event.stopPropagation();
+      const name = String(button.dataset.name ?? "");
+      if (!name) return;
+      await withUiPending(`review-skill:${name}`, async () => {
+        skillReviewResults[name] = await window.quarkfanTools.reviewSkill(name);
+      });
+    };
+  });
+  document.querySelectorAll<HTMLButtonElement>(".apply-skill-review-fix").forEach((button) => {
+    button.onclick = async (event) => {
+      event.stopPropagation();
+      const name = String(button.dataset.name ?? "");
+      const ruleIds = String(button.dataset.ruleIds ?? "").split(",").map((item) => item.trim()).filter(Boolean);
+      if (!name) return;
+      await withUiPending(`apply-skill-review-fix:${name}`, async () => {
+        const response = await window.quarkfanTools.applySkillReviewFix(name, ruleIds);
+        snapshot = response.snapshot;
+        skillReviewResults[name] = response.result;
+      });
+    };
+  });
   document.querySelectorAll<HTMLElement>("[data-preview-skill]").forEach((row) => {
     row.onclick = async (event) => {
       if ((event.target as HTMLElement).closest("button")) return;
@@ -2320,14 +2590,15 @@ function bindEvents(): void {
   document.querySelector<HTMLButtonElement>("#save-custom-app-manifest")?.addEventListener("click", async () => {
     const id = document.querySelector<HTMLElement>("[data-editor-kind='app']")?.dataset.editorId ?? "";
     const manifestText = document.querySelector<HTMLTextAreaElement>("#manifest-editor-text")?.value ?? "";
-    try {
-      snapshot = await window.quarkfanTools.saveCustomAppManifest(id, manifestText);
-      const value = await window.quarkfanTools.customAppPreview(id);
-      preview = { title: `${value.app.name} / ${value.app.id}`, html: renderCustomAppManifestEditor(value) };
-    } catch (error) {
-      window.alert(String(error instanceof Error ? error.message : error));
-    }
-    render();
+    await withUiPending(`save-custom-app-manifest:${id}`, async () => {
+      try {
+        snapshot = await window.quarkfanTools.saveCustomAppManifest(id, manifestText);
+        const value = await window.quarkfanTools.customAppPreview(id);
+        preview = { title: `${value.app.name} / ${value.app.id}`, html: renderCustomAppManifestEditor(value) };
+      } catch (error) {
+        window.alert(String(error instanceof Error ? error.message : error));
+      }
+    });
   });
   document.querySelector<HTMLButtonElement>("#save-custom-app-processing")?.addEventListener("click", async () => {
     const id = document.querySelector<HTMLElement>("[data-editor-kind='app']")?.dataset.editorId ?? "";
@@ -2346,50 +2617,54 @@ function bindEvents(): void {
         maxInputChars: Math.max(1000, Math.min(60000, Number(document.querySelector<HTMLInputElement>("#custom-app-processing-max-input")?.value ?? 12000) || 12000))
       }
     };
-    try {
-      snapshot = await window.quarkfanTools.saveConfig(next);
-      const value = await window.quarkfanTools.customAppPreview(id);
-      preview = { title: `${value.app.name} / ${value.app.id}`, html: renderCustomAppManifestEditor(value) };
-    } catch (error) {
-      window.alert(String(error instanceof Error ? error.message : error));
-    }
-    render();
+    await withUiPending(`save-custom-app-processing:${id}`, async () => {
+      try {
+        snapshot = await window.quarkfanTools.saveConfig(next);
+        const value = await window.quarkfanTools.customAppPreview(id);
+        preview = { title: `${value.app.name} / ${value.app.id}`, html: renderCustomAppManifestEditor(value) };
+      } catch (error) {
+        window.alert(String(error instanceof Error ? error.message : error));
+      }
+    });
   });
   document.querySelector<HTMLButtonElement>("#copy-custom-app-template")?.addEventListener("click", async () => {
     const id = document.querySelector<HTMLElement>("[data-editor-kind='app']")?.dataset.editorId ?? "";
     const newId = document.querySelector<HTMLInputElement>("#manifest-copy-id")?.value.trim() ?? "";
-    try {
-      snapshot = await window.quarkfanTools.copyCustomAppTemplate(id, newId);
-      const value = await window.quarkfanTools.customAppPreview(newId);
-      preview = { title: `${value.app.name} / ${value.app.id}`, html: renderCustomAppManifestEditor(value) };
-    } catch (error) {
-      window.alert(String(error instanceof Error ? error.message : error));
-    }
-    render();
+    await withUiPending(`copy-custom-app-template:${id}`, async () => {
+      try {
+        snapshot = await window.quarkfanTools.copyCustomAppTemplate(id, newId);
+        const value = await window.quarkfanTools.customAppPreview(newId);
+        preview = { title: `${value.app.name} / ${value.app.id}`, html: renderCustomAppManifestEditor(value) };
+      } catch (error) {
+        window.alert(String(error instanceof Error ? error.message : error));
+      }
+    });
   });
   document.querySelector<HTMLButtonElement>("#save-suite-manifest")?.addEventListener("click", async () => {
     const id = document.querySelector<HTMLElement>("[data-editor-kind='suite']")?.dataset.editorId ?? "";
     const manifestText = document.querySelector<HTMLTextAreaElement>("#manifest-editor-text")?.value ?? "";
-    try {
-      snapshot = await window.quarkfanTools.saveSuiteManifest(id, manifestText);
-      const value = await window.quarkfanTools.suitePreview(id);
-      preview = { title: `${value.suite.name} / ${value.suite.id}`, html: renderSuiteManifestEditor(value) };
-    } catch (error) {
-      window.alert(String(error instanceof Error ? error.message : error));
-    }
-    render();
+    await withUiPending(`save-suite-manifest:${id}`, async () => {
+      try {
+        snapshot = await window.quarkfanTools.saveSuiteManifest(id, manifestText);
+        const value = await window.quarkfanTools.suitePreview(id);
+        preview = { title: `${value.suite.name} / ${value.suite.id}`, html: renderSuiteManifestEditor(value) };
+      } catch (error) {
+        window.alert(String(error instanceof Error ? error.message : error));
+      }
+    });
   });
   document.querySelector<HTMLButtonElement>("#copy-suite-template")?.addEventListener("click", async () => {
     const id = document.querySelector<HTMLElement>("[data-editor-kind='suite']")?.dataset.editorId ?? "";
     const newId = document.querySelector<HTMLInputElement>("#manifest-copy-id")?.value.trim() ?? "";
-    try {
-      snapshot = await window.quarkfanTools.copySuiteTemplate(id, newId);
-      const value = await window.quarkfanTools.suitePreview(newId);
-      preview = { title: `${value.suite.name} / ${value.suite.id}`, html: renderSuiteManifestEditor(value) };
-    } catch (error) {
-      window.alert(String(error instanceof Error ? error.message : error));
-    }
-    render();
+    await withUiPending(`copy-suite-template:${id}`, async () => {
+      try {
+        snapshot = await window.quarkfanTools.copySuiteTemplate(id, newId);
+        const value = await window.quarkfanTools.suitePreview(newId);
+        preview = { title: `${value.suite.name} / ${value.suite.id}`, html: renderSuiteManifestEditor(value) };
+      } catch (error) {
+        window.alert(String(error instanceof Error ? error.message : error));
+      }
+    });
   });
   document.querySelectorAll<HTMLButtonElement>(".resource-open-folder").forEach((button) => {
     button.onclick = async (event) => {
@@ -2403,12 +2678,14 @@ function bindEvents(): void {
   document.querySelectorAll<HTMLButtonElement>(".upgrade-custom-app").forEach((button) => {
     button.onclick = async (event) => {
       event.stopPropagation();
-      try {
-        snapshot = await window.quarkfanTools.upgradeCustomApp();
-      } catch (error) {
-        window.alert(String(error instanceof Error ? error.message : error));
-      }
-      render();
+      const id = String(button.dataset.appId ?? "");
+      await withUiPending(`upgrade-custom-app:${id}`, async () => {
+        try {
+          snapshot = await window.quarkfanTools.upgradeCustomApp();
+        } catch (error) {
+          window.alert(String(error instanceof Error ? error.message : error));
+        }
+      });
     };
   });
   document.querySelectorAll<HTMLButtonElement>(".remove-custom-app").forEach((button) => {
@@ -2416,23 +2693,26 @@ function bindEvents(): void {
       event.stopPropagation();
       const id = String(button.dataset.appId ?? "");
       if (!id || !window.confirm(`确认卸载自定义应用“${id}”？应用目录会从本机受管目录删除。`)) return;
-      try {
-        snapshot = await window.quarkfanTools.removeCustomApp(id);
-      } catch (error) {
-        window.alert(String(error instanceof Error ? error.message : error));
-      }
-      render();
+      await withUiPending(`remove-custom-app:${id}`, async () => {
+        try {
+          snapshot = await window.quarkfanTools.removeCustomApp(id);
+        } catch (error) {
+          window.alert(String(error instanceof Error ? error.message : error));
+        }
+      });
     };
   });
   document.querySelectorAll<HTMLButtonElement>(".upgrade-suite").forEach((button) => {
     button.onclick = async (event) => {
       event.stopPropagation();
-      try {
-        snapshot = await window.quarkfanTools.upgradeSuite();
-      } catch (error) {
-        window.alert(String(error instanceof Error ? error.message : error));
-      }
-      render();
+      const id = String(button.dataset.suiteId ?? "");
+      await withUiPending(`upgrade-suite:${id}`, async () => {
+        try {
+          snapshot = await window.quarkfanTools.upgradeSuite();
+        } catch (error) {
+          window.alert(String(error instanceof Error ? error.message : error));
+        }
+      });
     };
   });
   document.querySelectorAll<HTMLButtonElement>(".remove-suite").forEach((button) => {
@@ -2440,12 +2720,13 @@ function bindEvents(): void {
       event.stopPropagation();
       const id = String(button.dataset.suiteId ?? "");
       if (!id || !window.confirm(`确认卸载套件“${id}”？套件目录会从本机受管目录删除。`)) return;
-      try {
-        snapshot = await window.quarkfanTools.removeSuite(id);
-      } catch (error) {
-        window.alert(String(error instanceof Error ? error.message : error));
-      }
-      render();
+      await withUiPending(`remove-suite:${id}`, async () => {
+        try {
+          snapshot = await window.quarkfanTools.removeSuite(id);
+        } catch (error) {
+          window.alert(String(error instanceof Error ? error.message : error));
+        }
+      });
     };
   });
   document.querySelector<HTMLSelectElement>("#market-source")?.addEventListener("change", (event) => {
@@ -2453,15 +2734,17 @@ function bindEvents(): void {
     filterMarketSkills();
   });
   document.querySelector<HTMLButtonElement>("#market-sync")?.addEventListener("click", async () => {
-    snapshot = await window.quarkfanTools.syncSkillMarket();
-    render();
+    await withUiPending("market-sync", async () => {
+      snapshot = await window.quarkfanTools.syncSkillMarket();
+    });
   });
   document.querySelectorAll<HTMLButtonElement>(".remove-local-skill").forEach((button) => {
     button.onclick = async () => {
       const name = String(button.dataset.name);
       if (!window.confirm(`确认删除本地 Skill“${name}”？所有 Bot 对它的授权也会被撤销。`)) return;
-      snapshot = await window.quarkfanTools.removeLocalSkill(name);
-      render();
+      await withUiPending(`remove-local-skill:${name}`, async () => {
+        snapshot = await window.quarkfanTools.removeLocalSkill(name);
+      });
     };
   });
   document.querySelectorAll<HTMLButtonElement>("[data-help]").forEach((button) => {
@@ -2631,6 +2914,57 @@ function bindEvents(): void {
     logLevel = (event.currentTarget as HTMLSelectElement).value as typeof logLevel;
     render();
   });
+  document.querySelector<HTMLButtonElement>("#refresh-lark-chat-list")?.addEventListener("click", async () => {
+    const bot = snapshot.config.bots.find((item) => item.id === selectedBotId);
+    if (!bot) return;
+    await withUiPending(`lark-chat-list:${bot.id}`, async () => {
+      larkChatListStatus = {
+        ...larkChatListStatus,
+        [bot.id]: { level: "info", text: "正在获取飞书对话列表..." }
+      };
+      try {
+        const result = await window.quarkfanTools.larkChatList(bot.id);
+        larkChatListStatus = {
+          ...larkChatListStatus,
+          [bot.id]: { level: "success", text: `获取 ${result.chats.length} 个对话，${new Date(result.fetchedAt).toLocaleString()}。`, result }
+        };
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        larkChatListStatus = {
+          ...larkChatListStatus,
+          [bot.id]: { level: "error", text: message }
+        };
+        window.alert(message);
+      }
+    });
+  });
+  document.querySelectorAll<HTMLButtonElement>("[data-lark-chat-id]").forEach((button) => {
+    button.onclick = async () => {
+      const bot = snapshot.config.bots.find((item) => item.id === selectedBotId);
+      const chatId = String(button.dataset.larkChatId ?? "");
+      if (!bot || !chatId) return;
+      selectedLarkChat = { botId: bot.id, chatId };
+      const key = larkChatSessionKey(bot.id, chatId);
+      await withUiPending(`lark-chat-sessions:${key}`, async () => {
+        larkChatSessionDetails = {
+          ...larkChatSessionDetails,
+          [key]: await window.quarkfanTools.storageChatSessionDetails(bot.id, chatId)
+        };
+      });
+    };
+  });
+  document.querySelector<HTMLSelectElement>("#lark-chat-mode")?.addEventListener("change", (event) => {
+    larkChatTimelineMode = (event.currentTarget as HTMLSelectElement).value as typeof larkChatTimelineMode;
+    render();
+  });
+  document.querySelector<HTMLSelectElement>("#lark-chat-event-filter")?.addEventListener("change", (event) => {
+    larkChatEventFilter = (event.currentTarget as HTMLSelectElement).value as typeof larkChatEventFilter;
+    render();
+  });
+  document.querySelector<HTMLSelectElement>("#lark-chat-level-filter")?.addEventListener("change", (event) => {
+    larkChatLevelFilter = (event.currentTarget as HTMLSelectElement).value as typeof larkChatLevelFilter;
+    render();
+  });
   document.querySelector<HTMLButtonElement>("#export-diagnostics")?.addEventListener("click", async () => {
     const button = document.querySelector<HTMLButtonElement>("#export-diagnostics");
     if (button) {
@@ -2642,6 +2976,37 @@ function bindEvents(): void {
       if (filePath) appendLocalLog("success", "排障包已导出", filePath);
     } catch (error) {
       window.alert(`导出排障包失败：${String(error instanceof Error ? error.message : error)}`);
+    } finally {
+      render();
+    }
+  });
+  document.querySelector<HTMLButtonElement>("#export-full-config")?.addEventListener("click", async () => {
+    const button = document.querySelector<HTMLButtonElement>("#export-full-config");
+    if (button) {
+      button.disabled = true;
+      button.textContent = "正在导出完整配置";
+    }
+    try {
+      const filePath = await window.quarkfanTools.exportFullConfig();
+      if (filePath) appendLocalLog("warn", "完整配置已导出", `未脱敏配置文件：${filePath}`);
+    } catch (error) {
+      window.alert(`导出完整配置失败：${String(error instanceof Error ? error.message : error)}`);
+    } finally {
+      render();
+    }
+  });
+  document.querySelector<HTMLButtonElement>("#import-full-config")?.addEventListener("click", async () => {
+    const button = document.querySelector<HTMLButtonElement>("#import-full-config");
+    if (button) {
+      button.disabled = true;
+      button.textContent = "正在导入完整配置";
+    }
+    try {
+      snapshot = await window.quarkfanTools.importFullConfig();
+      appendLocalLog("warn", "完整配置导入流程已结束", "如果选择了文件，当前配置已覆盖并重新初始化 Runtime。");
+      showManual = false;
+    } catch (error) {
+      window.alert(`导入完整配置失败：${String(error instanceof Error ? error.message : error)}`);
     } finally {
       render();
     }
@@ -2680,8 +3045,9 @@ function bindEvents(): void {
     };
   });
   document.querySelector<HTMLButtonElement>("#refresh-mcp-diagnostics")?.addEventListener("click", async () => {
-    mcpDiagnostics = await window.quarkfanTools.mcpDiagnostics(true);
-    render();
+    await withUiPending("refresh-mcp-diagnostics", async () => {
+      mcpDiagnostics = await window.quarkfanTools.mcpDiagnostics(true);
+    });
   });
   document.querySelector<HTMLSelectElement>("#session-event-filter")?.addEventListener("change", (event) => {
     const selected = (event.currentTarget as HTMLSelectElement).value;
@@ -2710,54 +3076,62 @@ function bindEvents(): void {
     button.onclick = () => setVisibleBotSkills(String(button.dataset.id), false);
   });
   document.querySelector<HTMLButtonElement>("#clear-expired")?.addEventListener("click", async () => {
-    storage = await window.quarkfanTools.clearExpiredStorage();
-    scheduledRuns = await window.quarkfanTools.scheduledRuns();
-    render();
+    await withUiPending("clear-expired", async () => {
+      storage = await window.quarkfanTools.clearExpiredStorage();
+      scheduledRuns = await window.quarkfanTools.scheduledRuns();
+    });
   });
   document.querySelector<HTMLButtonElement>("#clear-selected")?.addEventListener("click", async () => {
     const ids = [...document.querySelectorAll<HTMLInputElement>("[data-session-id]:checked")].map((input) => String(input.dataset.sessionId));
     if (ids.length === 0) return;
-    storage = await window.quarkfanTools.clearSelectedStorage(ids);
-    scheduledRuns = await window.quarkfanTools.scheduledRuns();
-    render();
+    await withUiPending("clear-selected", async () => {
+      storage = await window.quarkfanTools.clearSelectedStorage(ids);
+      scheduledRuns = await window.quarkfanTools.scheduledRuns();
+    });
   });
   document.querySelector<HTMLButtonElement>("#clear-file-cache")?.addEventListener("click", async () => {
     if (!window.confirm("确认清理文件缓存？会话记录会保留，但后续需要相关文件时可能重新下载或生成。")) return;
-    storage = await window.quarkfanTools.clearFileCacheStorage();
-    scheduledRuns = await window.quarkfanTools.scheduledRuns();
-    render();
+    await withUiPending("clear-file-cache", async () => {
+      storage = await window.quarkfanTools.clearFileCacheStorage();
+      scheduledRuns = await window.quarkfanTools.scheduledRuns();
+    });
   });
   document.querySelector<HTMLButtonElement>("#repair-file-cache")?.addEventListener("click", async () => {
-    storage = await window.quarkfanTools.repairFileCacheStorage();
-    scheduledRuns = await window.quarkfanTools.scheduledRuns();
-    render();
+    await withUiPending("repair-file-cache", async () => {
+      storage = await window.quarkfanTools.repairFileCacheStorage();
+      scheduledRuns = await window.quarkfanTools.scheduledRuns();
+    });
   });
   document.querySelector<HTMLButtonElement>("#clear-message-cursors")?.addEventListener("click", async () => {
     if (!window.confirm("确认清理历史补处理 Beta 游标？清理后不会删除会话，但补处理会失去当前起点。")) return;
-    storage = await window.quarkfanTools.clearMessageCursorStorage();
-    scheduledRuns = await window.quarkfanTools.scheduledRuns();
-    render();
+    await withUiPending("clear-message-cursors", async () => {
+      storage = await window.quarkfanTools.clearMessageCursorStorage();
+      scheduledRuns = await window.quarkfanTools.scheduledRuns();
+    });
   });
   document.querySelector<HTMLButtonElement>("#clear-expired-custom-app-artifacts")?.addEventListener("click", async () => {
     if (!window.confirm("确认清理过期自定义应用运行产物？自定义应用本体、Bot 配置和授权会保留。")) return;
-    storage = await window.quarkfanTools.clearExpiredCustomAppArtifactsStorage();
-    scheduledRuns = await window.quarkfanTools.scheduledRuns();
-    render();
+    await withUiPending("clear-expired-custom-app-artifacts", async () => {
+      storage = await window.quarkfanTools.clearExpiredCustomAppArtifactsStorage();
+      scheduledRuns = await window.quarkfanTools.scheduledRuns();
+    });
   });
   document.querySelector<HTMLButtonElement>("#clear-custom-app-artifacts")?.addEventListener("click", async () => {
     if (!window.confirm("确认清理全部自定义应用运行产物？这会删除微信读取截图等调试文件，但不会删除自定义应用本体。")) return;
-    storage = await window.quarkfanTools.clearCustomAppArtifactsStorage();
-    scheduledRuns = await window.quarkfanTools.scheduledRuns();
-    render();
+    await withUiPending("clear-custom-app-artifacts", async () => {
+      storage = await window.quarkfanTools.clearCustomAppArtifactsStorage();
+      scheduledRuns = await window.quarkfanTools.scheduledRuns();
+    });
   });
   document.querySelectorAll<HTMLButtonElement>(".remove-cache-entry").forEach((button) => {
     button.onclick = async () => {
       const cacheKey = String(button.dataset.cacheKey ?? "");
       if (!cacheKey) return;
       if (!window.confirm("确认删除这条文件缓存？后续需要同一文件时可能重新下载或导出。")) return;
-      storage = await window.quarkfanTools.clearFileCacheEntryStorage(cacheKey);
-      scheduledRuns = await window.quarkfanTools.scheduledRuns();
-      render();
+      await withUiPending(`remove-cache-entry:${cacheKey}`, async () => {
+        storage = await window.quarkfanTools.clearFileCacheEntryStorage(cacheKey);
+        scheduledRuns = await window.quarkfanTools.scheduledRuns();
+      });
     };
   });
   document.querySelector<HTMLButtonElement>("#sync-market")?.addEventListener("click", async () => {
@@ -2767,15 +3141,17 @@ function bindEvents(): void {
     next.skillMarket.repositoryUrl = String(form.get("marketRepositoryUrl") ?? "");
     next.skillMarket.branch = String(form.get("marketBranch") ?? "main");
     next.skillMarket.token = String(form.get("marketToken") ?? "");
-    snapshot = await window.quarkfanTools.saveConfig(next);
-    mcpDiagnostics = await window.quarkfanTools.mcpDiagnostics();
-    render();
+    await withUiPending("sync-market", async () => {
+      snapshot = await window.quarkfanTools.saveConfig(next);
+      mcpDiagnostics = await window.quarkfanTools.mcpDiagnostics();
+    });
   });
   document.querySelector<HTMLButtonElement>("#clear-all-storage")?.addEventListener("click", async () => {
     if (!window.confirm("确认清理全部会话上下文、workspace 和消息附件？此操作不可恢复。")) return;
-    storage = await window.quarkfanTools.clearAllSessionStorage();
-    scheduledRuns = await window.quarkfanTools.scheduledRuns();
-    render();
+    await withUiPending("clear-all-storage", async () => {
+      storage = await window.quarkfanTools.clearAllSessionStorage();
+      scheduledRuns = await window.quarkfanTools.scheduledRuns();
+    });
   });
   document.querySelector<HTMLSelectElement>("#run-history-bot")?.addEventListener("change", (event) => {
     runHistoryBotFilter = (event.currentTarget as HTMLSelectElement).value;
@@ -3008,11 +3384,12 @@ function bindEvents(): void {
       return;
     }
     bot.scheduledTasks = (bot.scheduledTasks ?? []).map((task, index) => index === taskIndex ? saved : task);
-    snapshot = await window.quarkfanTools.saveConfig(next);
-    editingBotId = bot.id;
-    draftScheduledTaskIds.delete(saved.id);
-    editingScheduledTaskId = "";
-    render();
+    await withUiPending(`save-scheduled-task:${bot.id}:${saved.id}`, async () => {
+      snapshot = await window.quarkfanTools.saveConfig(next);
+      editingBotId = bot.id;
+      draftScheduledTaskIds.delete(saved.id);
+      editingScheduledTaskId = "";
+    });
   });
   document.querySelectorAll<HTMLButtonElement>(".remove-scheduled-task").forEach((button) => {
     button.onclick = async () => {
@@ -3033,13 +3410,14 @@ function bindEvents(): void {
       const botId = String(button.dataset.botId ?? "");
       const taskId = String(button.dataset.taskId ?? "");
       if (!botId || !taskId) return;
-      try {
-        snapshot = await window.quarkfanTools.runScheduledTaskNow(botId, taskId);
-        scheduledRuns = await window.quarkfanTools.scheduledRuns();
-      } catch (error) {
-        window.alert(String(error instanceof Error ? error.message : error));
-      }
-      render();
+      await withUiPending(`scheduled-run:${botId}:${taskId}`, async () => {
+        try {
+          snapshot = await window.quarkfanTools.runScheduledTaskNow(botId, taskId);
+          scheduledRuns = await window.quarkfanTools.scheduledRuns();
+        } catch (error) {
+          window.alert(String(error instanceof Error ? error.message : error));
+        }
+      });
     };
   });
   document.querySelectorAll<HTMLButtonElement>(".scheduled-edit-bot").forEach((button) => {
@@ -3139,14 +3517,21 @@ function bindEvents(): void {
     const selectedMcps = new Set([...document.querySelectorAll<HTMLInputElement>(`[data-edit-bot-mcp="${editingBotId}"]:checked`)].map((input) => input.value));
     const selectedApps = new Set([...document.querySelectorAll<HTMLInputElement>(`[data-edit-bot-app="${editingBotId}"]:checked`)].map((input) => input.value));
     const selectedSuites = new Set([...document.querySelectorAll<HTMLInputElement>(`[data-edit-bot-suite="${editingBotId}"]:checked`)].map((input) => input.value));
+    const selectedRuntime = new Set([...document.querySelectorAll<HTMLInputElement>(`[data-edit-bot-runtime="${editingBotId}"]:checked`)].map((input) => input.value));
     const selectedPolicy = (kind: "mcp" | "app" | "suite", id: string) => {
       const select = [...document.querySelectorAll<HTMLSelectElement>("[data-edit-bot-capability-policy]")]
         .find((item) => item.dataset.editBotCapabilityPolicy === `${kind}:${id}`);
       return policyFromPreset(select?.value ?? policyPresetValue(botCapabilityPolicy(bot, kind, id)));
     };
-    const existingNonManagedRefs = (bot.capabilityRefs ?? []).filter((ref) => !["app", "suite", "mcp"].includes(ref.kind));
+    const existingNonManagedRefs = (bot.capabilityRefs ?? []).filter((ref) => !["app", "suite", "mcp", "runtime"].includes(ref.kind));
     bot.capabilityRefs = [
       ...existingNonManagedRefs,
+      ...[...selectedRuntime].map((id) => ({
+        kind: "runtime" as const,
+        id,
+        enabled: true,
+        policy: { allowAgentUse: false, allowCommandUse: false, allowScheduledUse: false, requireOwnerApproval: false }
+      })),
       ...[...selectedMcps].map((id) => ({
         kind: "mcp" as const,
         id,
@@ -3199,11 +3584,12 @@ function bindEvents(): void {
         draftScheduledTaskIds.delete(saved.id);
       }
     }
-    snapshot = await window.quarkfanTools.saveConfig(next);
-    draftScheduledTaskIds.clear();
-    selectedBotId = bot.id;
-    editingBotId = "";
-    render();
+    await withUiPending(`save-bot:${bot.id}`, async () => {
+      snapshot = await window.quarkfanTools.saveConfig(next);
+      draftScheduledTaskIds.clear();
+      selectedBotId = bot.id;
+      editingBotId = "";
+    });
   });
   document.querySelector<HTMLButtonElement>("#add-model-provider")?.addEventListener("click", () => {
     const next = structuredClone(snapshot.config);
@@ -3327,10 +3713,11 @@ function bindEvents(): void {
     next.skillMarket.repositoryUrl = String(form.get("marketRepositoryUrl") ?? "");
     next.skillMarket.branch = String(form.get("marketBranch") ?? "main");
     next.skillMarket.token = String(form.get("marketToken") ?? "");
-    snapshot = await window.quarkfanTools.saveConfig(next);
-    mcpDiagnostics = await window.quarkfanTools.mcpDiagnostics();
-    activeView = "console";
-    render();
+    await withUiPending("save-config", async () => {
+      snapshot = await window.quarkfanTools.saveConfig(next);
+      mcpDiagnostics = await window.quarkfanTools.mcpDiagnostics();
+      activeView = "console";
+    });
   });
 }
 
@@ -3371,6 +3758,17 @@ function setVisibleBotSkills(botId: string, checked: boolean): void {
     const input = row.querySelector<HTMLInputElement>(`[data-bot-skill="${botId}"]`);
     if (input) input.checked = checked;
   });
+}
+
+async function withUiPending(id: string, work: () => Promise<void>): Promise<void> {
+  pendingUiActions.add(id);
+  render();
+  try {
+    await work();
+  } finally {
+    pendingUiActions.delete(id);
+    render();
+  }
 }
 
 async function bootstrap(): Promise<void> {

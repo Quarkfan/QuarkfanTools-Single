@@ -61,7 +61,7 @@ export interface BotConfig {
   longTaskNoticeText?: string;
 }
 
-export type CapabilityKind = "skill" | "mcp" | "app" | "suite" | "workflow" | "command" | "scheduled-task";
+export type CapabilityKind = "skill" | "mcp" | "app" | "suite" | "workflow" | "command" | "scheduled-task" | "runtime";
 
 export interface CapabilityPolicy {
   allowAgentUse?: boolean;
@@ -327,7 +327,15 @@ export interface AppConfig {
       prompt: string;
       maxInputChars: number;
     }>;
+    skillReviewRules?: SkillReviewRule[];
   };
+}
+
+export interface SkillReviewRule {
+  id: string;
+  title: string;
+  enabled: boolean;
+  rule: string;
 }
 
 export interface ModelProviderConfig {
@@ -509,6 +517,14 @@ export interface RuntimeSnapshot {
   connectedBotIds: string[];
   activeTasks: number;
   queuedTasks: number;
+  activeScheduledTasks: Array<{
+    botId: string;
+    botName: string;
+    taskId: string;
+    taskName: string;
+    startedAt: string;
+    trigger: "scheduled" | "manual";
+  }>;
   skills: SkillSummary[];
   customApps: CustomAppSummary[];
   suites: SuiteSummary[];
@@ -600,12 +616,42 @@ export interface StorageSessionDetail extends StorageSession {
   files: Array<{ path: string; bytes: number }>;
 }
 
+export interface LarkChatListItem {
+  chatId: string;
+  name: string;
+  type: "group" | "p2p" | "unknown";
+  lastMessageAt?: string;
+}
+
+export interface LarkChatListResult {
+  chats: LarkChatListItem[];
+  fetchedAt: string;
+}
+
 export interface SkillPreview {
   name: string;
   description: string;
   source: SkillSummary["source"];
   content: string;
   files: string[];
+}
+
+export interface SkillReviewFinding {
+  ruleId: string;
+  ruleTitle: string;
+  status: "passed" | "failed" | "needs-review";
+  message: string;
+  suggestedPatch?: string;
+  autoFixAvailable?: boolean;
+}
+
+export interface SkillReviewResult {
+  skillName: string;
+  reviewedAt: string;
+  status: "passed" | "failed" | "needs-review";
+  summary: string;
+  findings: SkillReviewFinding[];
+  raw?: string;
 }
 
 export interface CustomAppPreview {

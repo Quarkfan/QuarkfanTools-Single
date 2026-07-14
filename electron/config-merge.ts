@@ -1,4 +1,4 @@
-import type { AppConfig, BotConfig, ModelProviderConfig } from "./types.js";
+import type { AppConfig, BotConfig, ModelProviderConfig, SkillReviewRule } from "./types.js";
 import { isValidCronExpression } from "./scheduled-task-core.js";
 
 export type LegacyConfig = Partial<AppConfig> & {
@@ -78,7 +78,8 @@ export function mergeConfig(base: AppConfig, override: LegacyConfig): AppConfig 
       customAppReplyProcessing: normalizeCustomAppReplyProcessing(override.runtime?.customAppReplyProcessing ?? base.runtime.customAppReplyProcessing),
       customAppReplyProcessingByApp: normalizeCustomAppReplyProcessingByApp(
         override.runtime?.customAppReplyProcessingByApp ?? base.runtime.customAppReplyProcessingByApp
-      )
+      ),
+      skillReviewRules: normalizeSkillReviewRules(override.runtime?.skillReviewRules ?? base.runtime.skillReviewRules)
     }
   };
 }
@@ -191,6 +192,36 @@ function normalizeCustomAppReplyProcessingByApp(value: unknown): NonNullable<App
   return result;
 }
 
+function normalizeSkillReviewRules(value: unknown): SkillReviewRule[] {
+  const source = Array.isArray(value) ? value : [];
+  const defaults = defaultSkillReviewRules();
+  const byId = new Map<string, SkillReviewRule>();
+  for (const rule of defaults) byId.set(rule.id, rule);
+  for (const item of source) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const input = item as Record<string, unknown>;
+    const id = String(input.id ?? "").trim().toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "");
+    const rule = String(input.rule ?? "").trim();
+    if (!id || !rule) continue;
+    byId.set(id, {
+      id,
+      title: String(input.title ?? id).trim() || id,
+      enabled: input.enabled !== false,
+      rule
+    });
+  }
+  return [...byId.values()];
+}
+
+function defaultSkillReviewRules(): SkillReviewRule[] {
+  return [{
+    id: "professional-qa-source-attribution",
+    title: "专业知识问答来源标注",
+    enabled: true,
+    rule: "在涉及专业知识问答的 Skill（如皮肤知识）中，SKILL.md 增加引用来源标注指令：要求 Agent 回答时先检索 Skill knowledge/ 目录中的内部知识，再结合外部标准知识，并在回答中明确标注\"内部知识\"与\"外部知识\"的来源区分。内部知识引用需标注具体来源文件和段落，外部知识需标注参考标准或通用来源。"
+  }];
+}
+
 function defaultLongTaskNoticeText(): string {
   return "这个问题还在处理中，我会继续完成并在结果出来后回复。";
 }
@@ -293,7 +324,7 @@ function normalizeCapabilityRefs(refs: unknown): BotConfig["capabilityRefs"] {
     const value = ref as Record<string, unknown>;
     const kind = String(value.kind ?? "");
     const id = String(value.id ?? "").trim();
-    if (!["skill", "mcp", "app", "suite", "workflow", "command", "scheduled-task"].includes(kind) || !id) continue;
+    if (!["skill", "mcp", "app", "suite", "workflow", "command", "scheduled-task", "runtime"].includes(kind) || !id) continue;
     const key = `${kind}:${id}`;
     if (seen.has(key)) continue;
     seen.add(key);
@@ -464,6 +495,8 @@ function defaultCapabilityPolicy(kind: NonNullable<BotConfig["capabilityRefs"]>[
       return { allowAgentUse: true, allowCommandUse: true, allowScheduledUse: true, requireOwnerApproval: false };
     case "mcp":
       return { allowAgentUse: true, allowCommandUse: false, allowScheduledUse: false, requireOwnerApproval: false };
+    case "runtime":
+      return { allowAgentUse: false, allowCommandUse: false, allowScheduledUse: false, requireOwnerApproval: false };
     default:
       return { allowAgentUse: true, allowCommandUse: false, allowScheduledUse: false, requireOwnerApproval: false };
   }

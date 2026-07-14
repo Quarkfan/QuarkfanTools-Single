@@ -72,6 +72,7 @@ const mcpServer: McpServerConfig = {
 test("builds capability definitions for skills, custom apps, and suites", () => {
   const definitions = capabilityDefinitions([skill], [customApp], [suite], [mcpServer]);
   assert.deepEqual(definitions.map((definition) => `${definition.kind}:${definition.id}`), [
+    "runtime:lark-chat-list-viewer",
     "skill:legacy-skill",
     "app:daily-report",
     "suite:manufacturing-qa",

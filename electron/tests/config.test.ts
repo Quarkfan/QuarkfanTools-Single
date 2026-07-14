@@ -496,6 +496,7 @@ test("normalizes bot capability refs without granting unknown fields", () => {
       skillNames: [],
       capabilityRefs: [
         { kind: "app", id: "daily-report", enabled: true },
+        { kind: "runtime", id: "lark-chat-list-viewer", enabled: true },
         { kind: "app", id: "daily-report", enabled: true },
         { kind: "unknown" as never, id: "bad", enabled: true }
       ],
@@ -511,6 +512,16 @@ test("normalizes bot capability refs without granting unknown fields", () => {
       allowAgentUse: true,
       allowCommandUse: true,
       allowScheduledUse: true,
+      requireOwnerApproval: false
+    }
+  }, {
+    kind: "runtime",
+    id: "lark-chat-list-viewer",
+    enabled: true,
+    policy: {
+      allowAgentUse: false,
+      allowCommandUse: false,
+      allowScheduledUse: false,
       requireOwnerApproval: false
     }
   }]);

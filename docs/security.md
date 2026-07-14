@@ -37,12 +37,14 @@
 - Agent workspace 中的 `qft-cli` wrapper 只按 `.quarkfan/cli-channels.json` 中的授权 channel 路由，并拒绝登录、初始化和 keychain 降级等凭据命令。企业微信相关初始化和轮询能力当前不允许由聊天消息、Agent 或 UI 动态触发；后续若重新开放，仍必须由管理员在应用配置页显式启用并保持 Bot 隔离。
 - Runtime 会检测 Claude Bash tool use 中裸调 `lark-cli drive +download`、`drive +export` 或经 `./qft-cli lark drive +download/+export` 绕行的行为并中止，避免绕过受控 helper、Bot 缓存索引和下载前命中治理。
 - macOS Claude sandbox 允许访问系统 trustd，使内置 Go CLI 能校验受控网络代理的 TLS 证书；仍禁止 Agent 执行 unsandboxed 命令。
+- `video-tools` Skill 只使用安装包内嵌 arm64 ffmpeg/ffprobe，sandbox 只读放行 `runtime/ffmpeg/<arch>` 并要求输出写入当前会话 workspace。它不授予网络、IM 凭据或跨 Bot 数据访问权限；处理不可信视频仍属于本地媒体解析面，后续升级 ffmpeg runtime 时必须同步做打包验证。
 - Skill 市场限制为 HTTPS，避免依赖系统 SSH/Git 配置。
 - Office ZIP 预处理限制为最多 5,000 个条目和 200 MB 解压体积。
 - 会话清理默认保留配置、飞书授权和用户 Skills。
 - 全局文件缓存由主进程管理并记录获准 Bot；Agent sandbox 不直接开放全局缓存目录。
 - 存储管理将会话数据和全局文件缓存分开清理，避免用户清理上下文时误删长期复用缓存，或清理缓存时误删会话记录。
 - 一键排障包由主进程生成，包含脱敏配置、运行快照、日志和诊断摘要。字段名包含 Secret、Token、API Key、Password、Authorization 等的值会递归脱敏；但日志仍可能包含用户消息正文、文件名、chat id 或错误详情，高敏环境中应先由客户审阅后再外发。
+- 完整配置导出/导入是单独的高风险支持工具，入口放在使用手册最下端，不替代默认脱敏排障包。完整配置导出必须由用户逐条确认风险后才允许保存；导出的 JSON 不脱敏，会包含配置中的 MODEL PROVIDER API Key、飞书 App Secret、企业微信 Bot Secret、Skill 市场 Token、MCP 环境变量、投递 chat_id、Owner open_id、命令、定时任务和能力授权等信息。导入前必须提示会覆盖本机配置，并先备份当前 `config/local.json`。该能力只迁移配置，不迁移 OAuth 状态、lark-cli HOME、Keychain 降级密钥、会话、缓存、日志或资源目录。
 - 用户可见工作进度只展示工具类别和状态，不输出模型私有推理、原始工具参数或凭据。
 
 ## 3. 重要风险
@@ -62,6 +64,10 @@ macOS 上启用 `enableWeakerNetworkIsolation` 会开放对 `com.apple.trustd.ag
 ### Skill 供应链
 
 用户导入 Skill 和 Skill 市场内容可能包含指令与脚本。应用当前不验证提交签名、来源信誉或内容安全。只应配置可信仓库，并在授予机器人访问前审查 Skill。
+
+Skill 规则校验是辅助审查能力，不是安全边界。启用规则不会自动授权任何 Bot，也不会放宽 Agent sandbox、MCP、飞书或文件系统权限。评审会把 Skill 摘要、文件清单和 `SKILL.md` 内容发送给当前配置的 Runtime 文本模型 Provider；如果 Skill 文档本身包含敏感信息，应先清理后再评审。一键修改只允许主进程写入已发现的本地 Skill `SKILL.md`，不能用于修改内置、Git 市场或任意路径文件。
+
+飞书对话列表诊断是运行台 UI 能力，不进入 Agent、命令或定时任务执行面。默认不授权给任何 Bot；授权后会用该 Bot 的 bot 身份调用 `lark-cli im +chat-list`，可能暴露该 Bot 所在群聊、私聊名称、`chat_id` 和最近消息时间。对话详情只关联本机已有会话记录，不额外拉取远端消息正文，但本机会话 transcript 可能包含用户问题、Agent 过程和回复内容，应按本机日志同等敏感程度处理。
 
 ### 自定义应用供应链
 
@@ -114,6 +120,8 @@ MCP 服务等价于本机工具能力扩展。当前版本只有显式配置的 
 ### 本机明文凭据
 
 配置以受限文件权限保存在本机，但尚未使用 macOS Keychain。拥有用户账户或磁盘读取能力的攻击者仍可能取得凭据。
+
+完整配置导出会把这些本机明文凭据复制到用户选择的 JSON 文件中，而且不会脱敏。该文件可被他人用于复现配置、消耗模型额度或连接对应 IM/MCP/Skill 市场服务。只应在用户明确授权、可信支持渠道和排查需要满足时使用；排查完成后应删除文件，必要时轮换 API Key、App Secret、Token 和 MCP 环境变量。
 
 ### Owner 人工授权
 

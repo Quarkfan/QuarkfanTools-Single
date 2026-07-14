@@ -1,4 +1,4 @@
-import type { AppConfig, AppInfo, CapabilityAuditReport, CustomAppPreview, LogEntry, McpServerDiagnostic, PlatformConnectorDiagnostic, RuntimeSnapshot, ScheduledTaskRunSummary, SkillPreview, StorageSessionDetail, StorageStats, SuitePreview, WeComChatListResult } from "../electron/types";
+import type { AppConfig, AppInfo, CapabilityAuditReport, CustomAppPreview, LarkChatListResult, LogEntry, McpServerDiagnostic, PlatformConnectorDiagnostic, RuntimeSnapshot, ScheduledTaskRunSummary, SkillReviewResult, SkillPreview, StorageSessionDetail, StorageStats, SuitePreview, WeComChatListResult } from "../electron/types";
 
 declare global {
   interface Window {
@@ -6,6 +6,8 @@ declare global {
       snapshot(): Promise<RuntimeSnapshot>;
       logs(): Promise<LogEntry[]>;
       exportDiagnostics(): Promise<string | null>;
+      exportFullConfig(): Promise<string | null>;
+      importFullConfig(): Promise<RuntimeSnapshot>;
       scheduledRuns(): Promise<ScheduledTaskRunSummary[]>;
       runScheduledTaskNow(botId: string, taskId: string): Promise<RuntimeSnapshot>;
       mcpDiagnostics(probeProtocol?: boolean): Promise<McpServerDiagnostic[]>;
@@ -14,7 +16,10 @@ declare global {
       appInfo(): Promise<AppInfo>;
       storageStats(): Promise<StorageStats>;
       storageSessionDetail(id: string): Promise<StorageSessionDetail>;
+      storageChatSessionDetails(botId: string, chatId: string): Promise<StorageSessionDetail[]>;
       skillPreview(name: string): Promise<SkillPreview>;
+      reviewSkill(name: string): Promise<SkillReviewResult>;
+      applySkillReviewFix(name: string, ruleIds?: string[]): Promise<{ snapshot: RuntimeSnapshot; result: SkillReviewResult }>;
       customAppPreview(id: string): Promise<CustomAppPreview>;
       suitePreview(id: string): Promise<SuitePreview>;
       showResourceInFolder(kind: "skill" | "app" | "suite", id: string): Promise<void>;
@@ -45,6 +50,7 @@ declare global {
       syncSkillMarket(): Promise<RuntimeSnapshot>;
       removeLocalSkill(name: string): Promise<RuntimeSnapshot>;
       loginLarkUser(botId: string): Promise<void>;
+      larkChatList(botId: string): Promise<LarkChatListResult>;
       initWeComCli(botId: string): Promise<{ output: string }>;
       weComChatList(botId: string): Promise<WeComChatListResult>;
       onSnapshot(callback: (snapshot: RuntimeSnapshot) => void): () => void;

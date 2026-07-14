@@ -1,17 +1,17 @@
 # 当前状态
 
-最后更新：2026-07-05
+最后更新：2026-07-15
 
 ## 当前基线
 
-- 产品版本：`2.2.6`
+- 产品版本：`2.2.7`
 - 仓库定位：QuarkfanTools 2.x 单机版业务延续线。父项目 `QuarkfanTools` 通过 submodule 引用本仓库；单机版开发、测试、打包和发版均在本仓库内完成。父项目中的 MG / CH / MH / CR 等多模块拆分是 3.0/5.0 长期平台化规划，不是本仓库当前 2.x 开发的强依赖
 - 当前分支：`main`
 - 远端：`git@github.com:Quarkfan/QuarkfanTools-Single.git`
 - 历史分支：1.x 系列已封版，后续只作为历史兼容样本，不再作为同步目标
 - 运行平台：后续发布和验证默认只面向 macOS Apple Silicon / arm64；Intel x64 只作为历史版本兼容样本
 - Agent 内核：`@anthropic-ai/claude-agent-sdk`
-- 当前阶段：2.2.6 arm64 测试安装包已形成并校验；本版补充远端授权门禁、Bot 级“上下文免艾特回复 Beta”开关、飞书历史消息补处理 Beta、Skill 导入冲突解决、Agent 内核与飞书 CLI 升级、默认 Playwright MCP、多 MODEL PROVIDER 与使用策略、一键导出排障包、飞书群聊类型保守归一化、定时任务可观测性与复杂弹窗文字对齐修复，以及更严格的受控飞书文件缓存拦截。2.2.5 arm64 测试安装包已形成并校验，聚焦长内容弹窗滚动边界修复、Bot 编辑弹窗新增定时任务草稿无反馈修复，以及运行台、配置、Skill 市场、能力治理、存储管理和定时任务中心的页内标签组织。每 Bot 隔离飞书事件订阅、Bot 专属 lark-cli HOME、启动可见日志、旧凭据 marker 迁移修复、定时任务版本合并治理、命令机制、定时任务、缓存、自定义应用、套件/Workflow、MCP 占位诊断、IM 连接器诊断、使用手册、建设中能力友好响应、浅色主题统一、MCP 新增草稿、应用图标恢复、内置模板、Bot Provider 动态配置、自定义应用/套件 Manifest 编辑器和能力页多层级导航已完成。接下来聚焦 2.x 线的真实飞书端到端验证、签名公证、客户问题处理和后续高级扩展，不再跟进 1.x 同步，也不因 3.0/5.0 平台蓝图提前强拆当前单机版架构。
+- 当前阶段：2.2.7 arm64 测试安装包准备发布；本版新增使用手册底部的高风险完整配置导出/导入入口，用户逐条确认后可导出未脱敏完整配置，覆盖模型 Provider、Bot、投递路由、Skill/能力授权、命令、定时任务、MCP、Skill 市场和配置内 Key/Secret/Token，导入时会先备份当前本地配置再覆盖并重启 Runtime，便于支持侧复现客户配置问题；新增内置 `video-tools` Skill 和 arm64 ffmpeg/ffprobe runtime 打包接入，支持视频格式转换、截帧、GIF、视频信息分析和关键帧多模态摘要；Skill 市场新增自然语言规则校验，导入后自动评审、支持手动触发和本地 Skill 一键修改，默认规则要求专业知识问答 Skill 区分 `knowledge/` 内部知识与外部标准/通用来源；运行台新增飞书“对话列表”诊断 Tab，Bot 显式授权后可用 bot 身份获取群聊/私聊列表，并按 `chat_id` 关联本地会话时间线，群聊支持按发送者分组或合并查看；修复多飞书 Bot 同时运行时同一群消息被多订阅交叉投递后可能重复回复的问题；更新记录弹窗文字对比度已提高；定时任务中心新增“正在执行中”展示区和“立即执行”按钮执行中反馈，关键异步 UI 入口补齐 loading / disabled 态，覆盖能力导入、Skill 市场同步、存储清理、MCP 诊断刷新、配置保存、Bot 保存、定时任务保存/执行、Manifest 保存、模板复制、能力升级/卸载等。接下来聚焦 2.x 线的真实飞书端到端验证、签名公证、客户问题处理和后续高级扩展，不再跟进 1.x 同步，也不因 3.0/5.0 平台蓝图提前强拆当前单机版架构。
 - 微信桌面辅助 Agent PoC 当前可尝试截取微信当前窗口，并通过本地初筛和已配置多模态模型识别可见未读；识别到多个可见未读后会按队列点击并读取有限数量会话，该点击可能让微信把会话标记为已读。同一会话多条消息只读取当前窗口可见内容。可选草稿仍只写入系统剪贴板，同时阻断自动发送；不读取微信数据库、不调用协议、不 Hook 进程，也不自动搜索、粘贴或发送。
 - 自定义应用输出协议当前支持 `deliveries` 受控投递请求：应用只能引用当前 Bot 已启用的 `deliveryRoutes[].id`，Runtime 在主进程中校验并通过对应 IM Provider 投递；自定义应用拿不到 `chat_id`、平台凭据或任意发送接口。
 - Bot 编辑弹窗中的新增投递路由现在会保留空 `chat_id` 草稿，便于先创建再填写；运行时会跳过未填写 `chat_id` 的路由并写入日志。
@@ -28,6 +28,8 @@
 - 多飞书机器人配置、独立启停和权限隔离。
 - 配置页已拆分 MODEL PROVIDER 和系统设置；MODEL PROVIDER 支持多个 Claude Messages API 兼容服务，系统设置支持轮流或随机策略，以及失败后自动切换下一个完整 Provider。
 - 执行日志页支持一键导出排障包，主进程生成 ZIP，包含脱敏配置/快照、日志、存储统计、定时任务历史、MCP/平台诊断和能力审计摘要。
+- 使用手册最下端支持用户逐条确认后的完整配置导出/导入：导出未脱敏完整 `AppConfig`，包含模型 Provider、Bot、投递路由、Skill/能力授权、命令、定时任务、MCP、Skill 市场和配置内 Key/Secret/Token；导入前备份当前本地配置，再覆盖并重新初始化 Runtime。
+- 定时任务中心会实时展示正在执行中的任务名称、所属 Bot、触发方式和启动时间；手动“立即执行”期间按钮显示“执行中”并禁用，任务完成后自动恢复。
 - 应用启动时立即检查远端授权文本；`Auth=open` 继续初始化并重置网络不可达累计，`Auth=close`、格式异常或 HTTP 异常会停止 Runtime 并退出；网络不可达写入 `state/auth-gate.json`，连续 90 天以上且累计 200 次以上检测都不可达时才视为未授权。
 - 飞书 Provider 为每个运行中的 Bot 使用独立 HOME/profile 启动事件订阅；事件进入 Runtime 后统一按 mention 目标路由到唯一目标 Bot。这样每个飞书应用至少通过自己的订阅接收事件，如果服务端交叉投递也能路由到被艾特 Bot。
 - 飞书 Bot 启动时会调用 bot info 确认实际 `open_id` 和应用名；多飞书 Bot 群聊艾特消息按 mention 目标值路由到目标机器人，`mentions.id.open_id` 只作为正向命中信号，不作为排他条件。
@@ -43,7 +45,10 @@
 - 24 小时连续会话、主动重置、私聊与群聊用户隔离。
 - 图片消息多模态输入，Agent 可调用隔离身份下的 `lark-cli`。
 - 内置 Word、PowerPoint、Excel Skills 和 Office 文件预处理。
+- 内置 `video-tools` Skill，Agent 可通过内嵌 arm64 ffmpeg/ffprobe 做视频格式转换、截帧、GIF、视频信息分析和关键帧多模态摘要。
 - 用户 Skill 导入与 HTTPS Git Skill 市场。
+- Skill 自然语言规则校验、导入后自动评审、手动触发和本地 Skill 一键修改；默认专业知识问答来源标注规则已内置。
+- 运行台飞书对话列表诊断已接入，使用 `runtime:lark-chat-list-viewer` 显式授权，按 `chat_id` 关联本地会话并支持群聊按发送者分组或合并时间线。
 - 本地技能市场管理页、Skill 来源展示和用户导入 Skill 删除。
 - 导入或同步的 Skill 默认零授权，必须为机器人显式勾选。
 - Bot Skill 授权支持搜索和按筛选结果批量授权或取消。
@@ -159,6 +164,10 @@
 
 ## 最近验证
 
+- 2026-07-15：`v2.2.7` 已完成版本号同步、测试和 arm64 未签名打包：`package.json` / `package-lock.json`、根 `CHANGELOG.md`、应用内更新记录、`README.md`、`docs/AI.md`、`docs/PRD.md`、`docs/PRODUCT_HANDOFF.md`、`STATUS.md` 已同步 2.2.7；`npm test` 通过，171 项测试全部通过；`git diff --check` 通过；使用 `CSC_IDENTITY_AUTO_DISCOVERY=false npm run pack:mac` 生成 `release/arm64/QuarkfanTools-2.2.7-arm64.dmg`、`release/arm64/QuarkfanTools-2.2.7-arm64.zip` 和 `release/arm64/QuarkfanTools-2.2.7-arm64.zip.blockmap`，并归档到 `release/v2.2.7/`。DMG 已通过 `hdiutil verify`，挂载后确认包含 `QuarkfanTools.app` 和 `/Applications` 快捷方式，挂载包内 app 版本为 `2.2.7`、主程序 arm64。SHA-256：DMG `2a4f143534bb26da3b405363f090b93186f87176def583c262ad68c865381f05`，electron-builder ZIP `0ecc577ac0079534168ba82cfa79a3aebcb76afc67ad6e2c587e748f201d557e`。安装包仍未签名和公证。
+- 2026-07-14：新增高风险完整配置导出/导入入口并放到使用手册最下端；导出格式为 `quarkfantools.full-config.v1` JSON，不脱敏并完整包含 `AppConfig` 中的模型 Provider、Bot、投递路由、Skill/能力授权、命令、定时任务、MCP、Skill 市场和配置内 Key/Secret/Token；导入会备份当前 `config/local.json` 后覆盖并重新初始化 Runtime。新增 `electron/config-transfer.ts` 和 `electron/tests/config-transfer.test.ts`，同步 README/需求/架构/运维/安全/AI 入口/CHANGELOG/应用内更新记录。`npm test` 通过，166 项测试全部通过。本轮未打包。
+- 2026-07-14：新增 Skill 自然语言规则校验能力：配置保存 `runtime.skillReviewRules`，Skill 市场可勾选生效规则、手动触发评审；本地 Skill 导入后自动调用 Runtime 模型评审 session，默认“专业知识问答来源标注”规则还带确定性兜底和一键修改。新增 `electron/skill-review.ts` 与 `electron/tests/skill-review.test.ts`，同步 README/需求/架构/运维/安全/AI 入口/CHANGELOG/应用内更新记录。`npm test` 通过，170 项测试全部通过。本轮未打包。
+- 2026-07-14：运行台新增飞书对话列表诊断 Tab：新增内置 runtime capability `lark-chat-list-viewer`，默认不授权给任何 Bot；授权后主进程以 bot 身份调用 `lark-cli im +chat-list`，并通过 `storageSessionDetailsByChat` 按 `chat_id` 匹配私聊和群聊 `chat_id:sender_id` 本地会话。UI 支持对话元数据展示、事件类型筛选、等级筛选、按发送者分组和合并时间线；新增 storage/config/capability 覆盖测试。`npm test` 通过，171 项测试全部通过。本轮未打包。
 - 2026-07-04：客户确认上一版无分区 `HFS+` DMG 可安装；在飞书 CLI 兼容修复后重新执行 `CSC_IDENTITY_AUTO_DISCOVERY=false npm run pack:mac`，成功生成新的 `v2.2.6` arm64 未签名包，并重建 app ZIP 兜底包。当前产物位于 `release/arm64/` 并已同步归档到 `release/v2.2.6/`：`QuarkfanTools-2.2.6-arm64.dmg`、`QuarkfanTools-2.2.6-arm64.zip`、`QuarkfanTools-2.2.6-arm64.zip.blockmap`、`QuarkfanTools-2.2.6-arm64-app.zip`、`latest-mac.yml`。`hdiutil imageinfo` 确认 DMG 为 `partition-scheme: none`、`Apple_HFS` / `HFS+`、`UDZO`；`hdiutil verify` 通过；挂载后确认包含 `QuarkfanTools.app` 和 `/Applications` 快捷方式，挂载包内 app 版本 `2.2.6`、主程序 arm64；app ZIP 解压后 app 版本 `2.2.6`、主程序 arm64；`git diff --check` 通过。SHA-256：DMG `4844c90d300d1fc5f94e6663bee1e9a64a818d2cbf5c6407a035d66e4eb1e1fd`，electron-builder ZIP `87bc09e1c7f6ea845774b172de1869c01cc4fb44a7ad64b927be582619823127`，app ZIP `2908a6b6ec53bfb328310f74a5b29a8401adad33211a97c164ee0dac73781ce6`。安装包仍未签名和公证。
 - 2026-07-04：`v2.2.5` 重新完成 arm64 打包验证：DMG 生成脚本固定使用 HFS+ 文件系统和 UDZO 压缩格式，避免不同 macOS 默认 `hdiutil` 产物导致另一台机器提示“未能装载镜像 / 装载文件系统失败”；发布文档补充 `release/` 为本机忽略目录、跨机器需重新打包或使用外部分发归档，以及目标机器上的 `hdiutil verify` / `shasum -a 256` 排障命令。`git diff --check` 通过；`npm test` 通过，136 项测试全部通过；`npm run pack:mac` 通过并重新生成 `release/arm64/QuarkfanTools-2.2.5-arm64.dmg`、`release/arm64/QuarkfanTools-2.2.5-arm64.zip`、`release/arm64/QuarkfanTools-2.2.5-arm64.zip.blockmap` 和 `latest-mac.yml`，已归档到 `release/v2.2.5/`；`hdiutil verify` 通过并显示 DMG 内部分区为 `Apple_HFS`；挂载后确认包含 `QuarkfanTools.app` 和指向 `/Applications` 的快捷方式，app 版本 `2.2.5`，主程序 arm64。归档产物 SHA-256：DMG `7674211f09c0c6dc643fa3168d413a7f3c35ac12822482ab2473217b9402ee9c`，ZIP `213d01e72eebdb9e18982598eb53ece798c63de4e11d851841cc0d238f94ecd4`。安装包仍未签名和公证。
 - 2026-07-04：`v2.2.6` 已完成 arm64 打包验证：版本号、根 `CHANGELOG.md`、应用内更新记录、`README.md`、`docs/AI.md`、`docs/PRD.md`、`docs/PRODUCT_HANDOFF.md`、`STATUS.md` 和产物名称已同步 2.2.6；应用内更新记录未写入远端授权门禁；`npm test` 通过，164 项测试全部通过；本轮完成新版飞书 CLI 调用面兼容审计：实测 `@larksuite/cli` 1.0.64 和 1.0.65 对 `/open-apis/bot/v3/info` 返回 `ok: true` 但 `data` 为空，而 1.0.53 可返回完整 `bot.open_id`，`whoami --as bot` 只返回 profile、App ID 和 token 状态，不能替代 Bot info；应用在遇到 CLI 空响应时会直接调用飞书原始 OpenAPI 补取 Bot `open_id`，原始接口也不可用时才降级按 App ID 和 Bot 名称继续严格 @ 路由并写入警告；同步 `drive +export` 新版参数 `--token`、`--file-name`、`--output-dir`，主动文本发送改用 `--text`/`--markdown`，表情删除改用 `--message-id/--reaction-id`；`npm run pack:mac` 首次命中本机签名流程长时间无进展后中断，随后使用 `CSC_IDENTITY_AUTO_DISCOVERY=false npm run pack:mac` 成功生成未签名 arm64 测试包；用户反馈首版 DMG 在外部分发后出现“未能加载镜像”，改为显式无分区 `HFS+` 布局并重新生成 2.2.6 DMG，同时新增 app ZIP 兜底安装包；当前产物位于 `release/arm64/QuarkfanTools-2.2.6-arm64.dmg`、`release/arm64/QuarkfanTools-2.2.6-arm64.zip`、`release/arm64/QuarkfanTools-2.2.6-arm64.zip.blockmap`、`release/arm64/QuarkfanTools-2.2.6-arm64-app.zip` 和 `release/arm64/latest-mac.yml`，并已归档到 `release/v2.2.6/`；核对 app 版本 `2.2.6`、主程序 arm64，`latest-mac.yml` 版本为 `2.2.6`；新 DMG 已通过 `hdiutil imageinfo` 确认 `partition-scheme: none`，分区为 `Apple_HFS` / `HFS+`，`hdiutil verify` 通过，挂载后确认包含 `QuarkfanTools.app` 和指向 `/Applications` 的快捷方式，挂载包内 app 版本为 `2.2.6`、主程序 arm64；app ZIP 已解压校验，解压后 app 版本为 `2.2.6`、主程序 arm64。安装包仍未签名和公证。

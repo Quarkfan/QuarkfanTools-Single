@@ -14,7 +14,7 @@ export function buildSandboxFilesystem(
   workspace: string,
   botState: string,
   skills: SkillSummary[],
-  roots: { stateRoot: string; workspaceRoot: string; skillsRoot: string }
+  roots: { stateRoot: string; workspaceRoot: string; skillsRoot: string; ffmpegRuntimeRoot?: string }
 ): SandboxFilesystem {
   const otherBotStateRoots = config.bots
     .filter((item) => item.id !== bot.id)
@@ -26,7 +26,7 @@ export function buildSandboxFilesystem(
   return {
     denyRead: [...otherBotWorkspaceRoots, ...otherBotStateRoots, roots.skillsRoot],
     denyWrite: [...otherBotWorkspaceRoots, ...otherBotStateRoots],
-    allowRead: [workspace, botState, ...skillDirs],
+    allowRead: [workspace, botState, ...skillDirs, roots.ffmpegRuntimeRoot].filter((item): item is string => Boolean(item)),
     allowWrite: [workspace, botState, ...skillDirs]
   };
 }

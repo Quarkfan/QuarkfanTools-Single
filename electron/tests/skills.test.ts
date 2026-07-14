@@ -3,7 +3,14 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { analyzeSkillImport, importSkillFolderWithStrategy } from "../skills.js";
+import { analyzeSkillImport, discoverSkills, importSkillFolderWithStrategy } from "../skills.js";
+
+test("discovers built-in video tools skill", async () => {
+  const skills = await discoverSkills();
+  const videoTools = skills.find((skill) => skill.name === "video-tools");
+  assert.equal(videoTools?.source, "builtin");
+  assert.match(videoTools?.description ?? "", /video/i);
+});
 
 test("resolves local skill import conflicts by keeping or overwriting", async () => {
   const unique = `qft-test-skill-${Date.now()}`;

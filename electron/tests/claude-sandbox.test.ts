@@ -57,11 +57,13 @@ test("sandbox allows current bot state while denying other bots", () => {
   const filesystem = buildSandboxFilesystem(config, bot, workspace, botState, [skill], {
     stateRoot: "/app/state",
     workspaceRoot: "/app/workspace",
-    skillsRoot: "/app/workspace/skills"
+    skillsRoot: "/app/workspace/skills",
+    ffmpegRuntimeRoot: "/app/runtime/ffmpeg/arm64"
   });
 
   assert.ok(filesystem.allowWrite.includes(botState));
   assert.ok(filesystem.allowRead.includes(botState));
+  assert.ok(filesystem.allowRead.includes("/app/runtime/ffmpeg/arm64"));
   assert.ok(!filesystem.allowWrite.includes("/Users/test/Library/Application Support/lark-cli"));
   assert.ok(!filesystem.allowRead.includes("/Users/test/Library/Application Support/lark-cli"));
   assert.ok(!filesystem.denyWrite.includes(path.dirname(botState)));

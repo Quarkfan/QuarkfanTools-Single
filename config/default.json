@@ -48,6 +48,14 @@
       "mode": "raw",
       "prompt": "请把下面自定义应用返回的运行结果总结成适合直接回复用户的中文内容。保留关键事实、联系人、消息正文、风险提示和下一步建议；不要编造未出现的信息。",
       "maxInputChars": 12000
-    }
+    },
+    "skillReviewRules": [
+      {
+        "id": "professional-qa-source-attribution",
+        "title": "专业知识问答来源标注",
+        "enabled": true,
+        "rule": "在涉及专业知识问答的 Skill（如皮肤知识）中，SKILL.md 增加引用来源标注指令：要求 Agent 回答时先检索 Skill knowledge/ 目录中的内部知识，再结合外部标准知识，并在回答中明确标注\"内部知识\"与\"外部知识\"的来源区分。内部知识引用需标注具体来源文件和段落，外部知识需标注参考标准或通用来源。"
+      }
+    ]
   }
 }

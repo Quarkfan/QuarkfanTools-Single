@@ -6,11 +6,11 @@
 
 QuarkfanTools 是一个自包含的 macOS 多 IM Skill Agent。用户配置兼容 Claude Messages API 的模型和一个或多个机器人；当前正式开放飞书 Provider，应用通过飞书 IM Provider 监听消息，使用 Claude Agent SDK 在机器人隔离的会话 workspace 中匹配和执行获授权 Skills，再通过原消息平台回复。企业微信 Provider 的代码、配置兼容层和 CLI 参考缓存保留，但因官方能力限制，当前 UI 与运行时入口暂时封闭。
 
-当前版本 `2.2.6`。单机版源码已经迁移为独立仓库 `git@github.com:Quarkfan/QuarkfanTools-Single.git`，父项目 `QuarkfanTools` 通过 submodule 引用本仓库；后续单机版开发、测试、打包和发版均在本仓库内完成。当前状态、风险和下一步见 [`../STATUS.md`](../STATUS.md)。
+当前版本 `2.2.7`。单机版源码已经迁移为独立仓库 `git@github.com:Quarkfan/QuarkfanTools-Single.git`，父项目 `QuarkfanTools` 通过 submodule 引用本仓库；后续单机版开发、测试、打包和发版均在本仓库内完成。当前状态、风险和下一步见 [`../STATUS.md`](../STATUS.md)。
 
 本仓库是 QuarkfanTools 2.x 单机版业务延续线。它要继续承载当前 macOS 本机产品、客户反馈、真实 IM 端到端验证、安装包发布、签名公证和 2.x 范围内的增量能力。父项目中的 Message Gateway、Context Hub、Model Hub、Capability Registry 等多模块拆分，是 3.0 甚至 5.0 的长期平台化规划，用于未来重构、抽象和多中心演进；不要把这些远期模块当作 2.x 当前开发的强依赖。
 
-1.x 系列分支已封版，后续只作为历史兼容样本，不再作为同步目标。2.x 继续沿当前单机版架构演进，不因为父项目 3.0/5.0 蓝图而提前做大拆分。后续发布和验证默认只考虑 arm64 / Apple Silicon；Intel x64 不再作为当前交付目标。接下来优先完成 2.0 需求：真实 IM 端到端、MCP 真实服务验证和发布签名/公证收口。命令机制、定时任务、缓存治理、自定义应用本地生命周期、升级兼容备份、套件/Workflow 首版、MCP HTTP/SSE 占位配置、IM 连接器诊断和场景化使用手册已进入完成态，后续主要按端到端清单验证。
+1.x 系列分支已封版，后续只作为历史兼容样本，不再作为同步目标。2.x 继续沿当前单机版架构演进，不因为父项目 3.0/5.0 蓝图而提前做大拆分。后续发布和验证默认只考虑 arm64 / Apple Silicon；Intel x64 不再作为当前交付目标。接下来优先完成 2.0 需求：真实 IM 端到端、MCP 真实服务验证和发布签名/公证收口。命令机制、定时任务、缓存治理、自定义应用本地生命周期、升级兼容备份、套件/Workflow 首版、MCP HTTP/SSE 占位配置、IM 连接器诊断和场景化使用手册已进入完成态；定时任务中心已补齐正在执行中展示，关键异步 UI 入口已补齐 loading / disabled 反馈，后续主要按端到端清单验证。
 
 ## 文档地图
 
@@ -49,6 +49,7 @@ QuarkfanTools 是一个自包含的 macOS 多 IM Skill Agent。用户配置兼�
 | `electron/conversation.ts` | 连续对话键和 workspace 哈希 |
 | `electron/sessions.ts` | 24 小时会话状态持久化 |
 | `electron/skills.ts` | 内置、市场、用户 Skills 发现与导入 |
+| `electron/skill-review.ts` | Skill 自然语言规则评审、一键修复与默认专业问答来源标注规则 |
 | `electron/suites.ts` | 套件发现、导入、升级、卸载、预览、生命周期和 manifest 诊断 |
 | `electron/executable-capability-bindings.ts` | 将 capability 引用解析为可执行 binding |
 | `electron/capability-executor.ts` | Skill / 套件 / Workflow / 自定义应用的统一执行分派 |
@@ -62,6 +63,9 @@ QuarkfanTools 是一个自包含的 macOS 多 IM Skill Agent。用户配置兼�
 | `electron/scheduled-task-core.ts` | 定时任务计划时间计算 |
 | `electron/scheduled-tasks.ts` | 定时任务状态持久化与运行记录 |
 | `electron/config.ts` | 配置加载、保存与旧版迁移 |
+| `electron/config-transfer.ts` | 用户授权后的完整配置导出/导入，高风险未脱敏排查迁移入口 |
+| `builtin-skills/video-tools/` | 内置视频处理 Skill，依赖打包内嵌 arm64 ffmpeg/ffprobe |
+| `scripts/prepare-arm64-ffmpeg.sh` | 打包前准备 arm64 ffmpeg/ffprobe runtime |
 | `builtin-skills/` | 安装包内置 Office Skills |
 | `skills/` | 开发参考 Skills，不打入安装包 |
 

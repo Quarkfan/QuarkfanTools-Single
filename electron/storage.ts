@@ -83,6 +83,15 @@ export async function storageSessionDetail(id: string): Promise<StorageSessionDe
   };
 }
 
+export async function storageSessionDetailsByChat(botId: string, chatId: string): Promise<StorageSessionDetail[]> {
+  const sessions = (await storageStats()).sessions.filter((session) =>
+    session.botId === botId &&
+    (session.conversationKey === chatId || session.conversationKey.startsWith(`${chatId}:`))
+  );
+  const details = await Promise.all(sessions.map((session) => storageSessionDetail(session.id)));
+  return details.sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+}
+
 async function listSessionFiles(root: string, current: string): Promise<Array<{ path: string; bytes: number }>> {
   const result: Array<{ path: string; bytes: number }> = [];
   for (const entry of await readdir(current, { withFileTypes: true }).catch(() => [])) {

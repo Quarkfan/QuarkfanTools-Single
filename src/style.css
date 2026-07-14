@@ -145,6 +145,19 @@ button:disabled { opacity: .35; cursor: not-allowed; }
 .log-title { height: auto; min-height: 43px; gap: 12px; padding-top: 7px; padding-bottom: 7px; }
 .log-controls { display: flex; align-items: center; gap: 9px; }
 .log-controls select { width: auto; min-width: 92px; padding: 5px 7px; font-size: 10px; }
+.lark-chat-console { display: grid; grid-template-rows: auto minmax(0, 1fr); min-height: 0; }
+.lark-chat-layout { display: grid; grid-template-columns: minmax(240px, 320px) minmax(0, 1fr); min-height: 0; border-top: 1px solid var(--panel-border); }
+.lark-chat-list { min-height: 0; max-height: calc(100vh - 300px); overflow: auto; border-right: 1px solid var(--panel-border); }
+.lark-chat-row { display: grid; gap: 5px; width: 100%; padding: 11px 12px; border: 0; border-bottom: 1px solid #202a25; border-radius: 0; background: transparent; color: var(--muted); text-align: left; }
+.lark-chat-row:hover, .lark-chat-row.active { background: rgba(119,242,161,.055); }
+.lark-chat-row.active { box-shadow: inset 3px 0 var(--primary); }
+.lark-chat-row strong { color: var(--text); font-size: 12px; }
+.lark-chat-row small, .lark-chat-row time, .session-event-meta { color: var(--muted); font-size: 10px; line-height: 1.45; }
+.lark-chat-detail { min-width: 0; max-height: calc(100vh - 300px); overflow: auto; }
+.chat-session-groups { display: grid; gap: 12px; padding: 12px; }
+.chat-session-group { border: 1px solid var(--panel-border); background: #101a15; }
+.merged-chat-timeline { padding: 0 0 12px; }
+.session-event-meta { display: block; padding: 5px 10px 0; }
 .empty { padding: 35px 18px; color: #56655d; font-size: 12px; text-align: center; }
 .modal-backdrop { position: fixed; z-index: 50; inset: 0; display: grid; place-items: center; overflow: auto; padding: 42px; background: rgba(2, 6, 4, .78); backdrop-filter: blur(8px); -webkit-app-region: no-drag; }
 .release-modal { display: flex; flex-direction: column; width: min(720px, 100%); max-height: min(720px, calc(100vh - 84px)); min-height: 0; overflow: hidden; border: 1px solid #3b5145; background: #0d1511; box-shadow: 0 30px 120px rgba(0, 0, 0, .65); }
@@ -157,8 +170,8 @@ button:disabled { opacity: .35; cursor: not-allowed; }
 .release-entry.current { background: linear-gradient(90deg, rgba(119, 242, 161, .08), transparent); box-shadow: inset 3px 0 #77f2a1; }
 .release-version { display: grid; align-content: start; gap: 7px; }
 .release-version strong { color: #77f2a1; font: 700 15px/1 "Menlo", monospace; }
-.release-version time { color: #617168; font: 10px/1.5 "Menlo", monospace; }
-.release-entry ul { margin: 0; padding-left: 18px; color: #b8c6be; font-size: 13px; line-height: 1.8; }
+.release-version time { color: #91a39a; font: 10px/1.5 "Menlo", monospace; }
+.release-entry ul { margin: 0; padding-left: 18px; color: #e1ebe6; font-size: 13px; line-height: 1.8; }
 .manual-modal { width: min(900px, calc(100vw - 80px)); max-height: min(820px, calc(100vh - 84px)); }
 .manual-content { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 6px 24px 28px; color: var(--text); font-size: 13px; line-height: 1.8; }
 .manual-content section { padding: 18px 0; border-bottom: 1px solid var(--panel-border); }
@@ -247,6 +260,19 @@ label small { color: #536159; line-height: 1.5; }
 .config-bot-row strong { color: #dbe6e0; font-size: 12px; }
 .config-bot-row small { color: #617168; font-size: 10px; }
 .market-panel { min-height: 420px; }
+.skill-review-rules { display: grid; gap: 12px; padding: 14px; border-bottom: 1px solid #27332d; background: color-mix(in srgb, var(--panel) 72%, transparent); }
+.skill-review-rules > div:first-child { display: grid; gap: 5px; }
+.skill-review-rules strong { color: var(--text); font-size: 12px; }
+.skill-review-rules small { color: var(--muted); font-size: 11px; line-height: 1.55; }
+.skill-review-rule-list { display: grid; gap: 8px; }
+.skill-review-rule { display: grid; grid-template-columns: 18px minmax(0, 1fr); gap: 9px; align-items: start; padding: 10px; border: 1px solid var(--panel-border); background: #101a15; }
+.skill-review-rule input { width: auto; margin-top: 2px; }
+.skill-review-rule span { display: grid; gap: 4px; min-width: 0; }
+.skill-review-status { margin-top: 5px; }
+.skill-review-status.passed { color: var(--primary) !important; }
+.skill-review-status.failed { color: var(--error) !important; }
+.skill-review-status.needs-review { color: var(--warning-text) !important; }
+.compact-empty { padding: 12px; text-align: left; }
 .market-toolbar { display: grid; grid-template-columns: minmax(240px, 1fr) 180px auto; gap: 10px; padding: 14px; border-bottom: 1px solid #27332d; }
 .market-toolbar button { padding: 8px 12px; }
 .capability-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; align-items: start; }
@@ -394,6 +420,12 @@ label small { color: #536159; line-height: 1.5; }
 .command-binding-list { display: grid; gap: 10px; }
 .command-binding-row { display: grid; grid-template-columns: 160px minmax(180px, 1fr) 112px; gap: 8px 10px; padding: 10px; border: 1px solid var(--panel-border); background: color-mix(in srgb, var(--panel) 76%, transparent); }
 .command-binding-row .danger { align-self: end; justify-self: end; }
+.active-scheduled-list { display: grid; gap: 8px; margin-bottom: 14px; padding: 12px; border: 1px solid var(--panel-border); background: color-mix(in srgb, var(--panel) 70%, transparent); }
+.active-scheduled-list > strong { color: var(--text); font-size: 12px; }
+.active-scheduled-list > small { color: var(--muted); font-size: 11px; }
+.active-scheduled-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 8px 10px; border: 1px solid #27332d; background: #101a15; }
+.active-scheduled-row span { min-width: 0; overflow: hidden; color: var(--text); font-size: 12px; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
+.active-scheduled-row small { color: var(--muted); font-size: 10px; line-height: 1.5; text-align: right; }
 .scheduled-task-list { display: grid; gap: 8px; }
 .scheduled-task-list-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: center; padding: 12px; border: 1px solid var(--panel-border); background: color-mix(in srgb, var(--panel) 76%, transparent); }
 .scheduled-task-list-row strong { color: var(--text); font-size: 13px; }
@@ -438,6 +470,8 @@ label small { color: #536159; line-height: 1.5; }
 :root[data-theme="light"] .session-event,
 :root[data-theme="light"] .run-detail-body,
 :root[data-theme="light"] .command-binding-row,
+:root[data-theme="light"] .active-scheduled-list,
+:root[data-theme="light"] .active-scheduled-row,
 :root[data-theme="light"] .model-provider-row,
 :root[data-theme="light"] .scheduled-task-list-row,
 :root[data-theme="light"] .config-bot-row,
@@ -459,6 +493,12 @@ label small { color: #536159; line-height: 1.5; }
 :root[data-theme="light"] .release-entry,
 :root[data-theme="light"] .skill,
 :root[data-theme="light"] .log,
+:root[data-theme="light"] .skill-review-rules,
+:root[data-theme="light"] .skill-review-rule,
+:root[data-theme="light"] .lark-chat-layout,
+:root[data-theme="light"] .lark-chat-list,
+:root[data-theme="light"] .lark-chat-row,
+:root[data-theme="light"] .chat-session-group,
 :root[data-theme="light"] .market-toolbar,
 :root[data-theme="light"] .capability-note,
 :root[data-theme="light"] .capability-actions,
@@ -482,6 +522,14 @@ label small { color: #536159; line-height: 1.5; }
   background: var(--surface-strong);
 }
 
+:root[data-theme="light"] .skill-review-rule {
+  background: var(--surface);
+}
+
+:root[data-theme="light"] .chat-session-group {
+  background: var(--surface);
+}
+
 :root[data-theme="light"] .modal-backdrop {
   background: rgba(245, 249, 246, .78);
 }
@@ -493,6 +541,18 @@ label small { color: #536159; line-height: 1.5; }
 :root[data-theme="light"] .bot-editor-modal,
 :root[data-theme="light"] .scheduled-task-modal {
   background: var(--surface);
+}
+
+:root[data-theme="light"] .release-entry ul {
+  color: var(--text);
+}
+
+:root[data-theme="light"] .release-version strong {
+  color: var(--primary-strong);
+}
+
+:root[data-theme="light"] .release-version time {
+  color: var(--muted);
 }
 
 :root[data-theme="light"] input,
@@ -572,6 +632,7 @@ label small { color: #536159; line-height: 1.5; }
 :root[data-theme="light"] .detail-subtitle,
 :root[data-theme="light"] .task-run-log-row strong,
 :root[data-theme="light"] .task-run-log-row pre,
+:root[data-theme="light"] .active-scheduled-row span,
 :root[data-theme="light"] .scheduled-task-list-row strong,
 :root[data-theme="light"] .config-bot-row,
 :root[data-theme="light"] .config-bot-row strong,
