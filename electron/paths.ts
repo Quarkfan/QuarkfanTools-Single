@@ -32,6 +32,18 @@ export function ffprobeBinaryPath(): string {
   return path.join(ffmpegRuntimeRoot(), "bin", "ffprobe");
 }
 
+export function browserUseRuntimeRoot(): string {
+  return path.join(projectRoot(), "runtime", "browser-use", process.arch);
+}
+
+export function browserUsePythonPath(): string {
+  return path.join(browserUseRuntimeRoot(), "bin", "python");
+}
+
+export function browserUseRunnerPath(): string {
+  return path.join(browserUseRuntimeRoot(), "qft-browser-use-runner.py");
+}
+
 export function skillsRoot(): string {
   return isPackaged()
     ? path.join(appPath("userData"), "workspace", "skills")

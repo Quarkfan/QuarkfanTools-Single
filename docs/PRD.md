@@ -25,7 +25,7 @@ QuarkfanTools 是一个运行在 macOS 本机的多机器人 Skill Agent 工具�
 
 ## 3. 当前版本基线
 
-- 当前产品版本：`2.2.7`
+- 当前产品版本：`2.2.9`
 - 当前发布目标：macOS Apple Silicon / arm64
 - Intel x64：仅作为历史版本兼容样本，不再作为当前交付目标
 - 当前正式消息平台：飞书

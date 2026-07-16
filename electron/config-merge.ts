@@ -98,6 +98,7 @@ function normalizeModelConfig(base: AppConfig["model"], override: LegacyConfig["
     model: primary.model,
     apiKeyEnv: primary.apiKeyEnv,
     apiKey: primary.apiKey,
+    compatibilityMode: primary.compatibilityMode,
     multimodalEnabled: primary.multimodalEnabled,
     providers,
     strategy: {
@@ -138,6 +139,7 @@ function normalizeModelProvider(item: unknown, index: number): ModelProviderConf
     model: String(value.model ?? "").trim(),
     apiKeyEnv: String(value.apiKeyEnv ?? "ANTHROPIC_AUTH_TOKEN").trim() || "ANTHROPIC_AUTH_TOKEN",
     apiKey: String(value.apiKey ?? ""),
+    compatibilityMode: normalizeModelProviderCompatibilityMode(value.compatibilityMode),
     multimodalEnabled: value.multimodalEnabled !== false,
     enabled: value.enabled !== false
   };
@@ -151,6 +153,7 @@ function legacyModelProvider(model: AppConfig["model"], fallbackId: string): Mod
     model: model.model || "",
     apiKeyEnv: model.apiKeyEnv || "ANTHROPIC_AUTH_TOKEN",
     apiKey: model.apiKey || "",
+    compatibilityMode: normalizeModelProviderCompatibilityMode(model.compatibilityMode),
     multimodalEnabled: model.multimodalEnabled !== false,
     enabled: true
   };
@@ -159,6 +162,10 @@ function legacyModelProvider(model: AppConfig["model"], fallbackId: string): Mod
 function sanitizeModelProviderId(value: unknown, index: number): string {
   const id = String(value ?? "").trim().toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "");
   return id || `provider-${index + 1}`;
+}
+
+function normalizeModelProviderCompatibilityMode(value: unknown): ModelProviderConfig["compatibilityMode"] {
+  return value === "openai" ? "openai" : "anthropic";
 }
 
 function normalizeCustomAppArtifacts(value: unknown): NonNullable<AppConfig["runtime"]["customAppArtifacts"]> {

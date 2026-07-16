@@ -6,6 +6,19 @@
 
 ## Unreleased
 
+## v2.2.9 - 2026-07-17
+
+- 修复 Browser Agent 扫码登录和多轮网页任务每轮重新开始的问题：`isolated` 模式会按 Bot / Skill / chat_id / sender_id 复用 `.browser-agent-sessions/<session-key>/profile/` 下的受控 browser-use profile，二维码、OAuth、SSO、企业微信登录等人工授权场景会返回截图后保活受控浏览器会话，下一轮优先重连并继续使用登录态；若 CDP 不可连但旧浏览器仍占用 profile，会先温和关闭旧进程再用同一 profile 重开。
+- 修复 Browser Agent / 能力审批向 Owner 发送飞书交互卡片时可能被飞书返回 `field validation failed` 的问题：Owner 卡片改用飞书兼容的 `div + lark_md` 元素结构，并在发送前校验 Owner 飞书 `open_id` 必须是 `ou_...`，避免姓名、邮箱、user_id 或 chat_id 配置错误时才暴露底层 API 报错。
+- 新增内置 `nmpa-cosmetics-search` Skill：通过国家药监局化妆品数据查询入口检索备案/注册信息，重点读取产品标签样稿中的成分、功效宣称、使用方法、注意事项和合规标识，并整理成产品介绍；官方页面无法自动读取时会降级为人工查询步骤。
+
+## v2.2.8 - 2026-07-15
+
+- 新增 Browser Agent Runtime 抽象：内置 `browser-tools` Skill 可通过受控 `BROWSER_AGENT_TASK` 协议请求 browser-use 浏览器自动化，Runtime 统一处理 Bot 授权、Owner 审批、用户 Chrome 风险提醒、截图/步骤产物和 browser-use runtime 可用性诊断。
+- 能力页新增内置“浏览器 Agent 自动化”运行时能力，默认不授权给任何 Bot；授权后才允许 Agent 发起浏览器任务，默认要求 Owner 审批，使用用户 Chrome 或涉及提交、付款、删除、发布、发送消息、权限/密钥变更等敏感动作时会先暂停确认。
+- MODEL PROVIDER 新增“接口兼容模式”，支持标记 Anthropic-compatible 或 OpenAI-compatible；browser-use 任务优先选择 OpenAI-compatible Provider，并可回退到 Anthropic-compatible Provider，Claude Agent 主链路继续使用 Anthropic-compatible Provider。
+- 新增 `scripts/install-arm64-browser-use-runtime.sh` 构建脚本，使用 standalone Python 3.12 arm64 安装 browser-use 0.13.4、mcp 1.26.0 和依赖；`pack:prepare` 会强校验 runtime，避免缺 Python/依赖时打出不可用安装包。
+
 ## v2.2.7 - 2026-07-15
 
 - 明确本仓库是 QuarkfanTools 2.x 单机版业务延续线；父项目多中心拆分属于 3.0/5.0 平台化蓝图，不作为普通 2.x 开发的强依赖。

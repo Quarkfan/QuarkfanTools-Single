@@ -2,7 +2,7 @@
 
 QuarkfanTools 是运行在 macOS 上的本地多 IM Skill Agent。安装包内置 Electron、Claude Agent SDK、飞书 CLI、企业微信 CLI、ffmpeg/ffprobe 视频运行时，以及 Word、PowerPoint、Excel、视频处理基础 Skills；支持多个相互隔离、可独立启停的机器人。当前正式开放的消息平台是飞书，企业微信因官方能力限制暂时封闭入口。
 
-当前版本为 `2.2.7`。应用左下角显示当前版本，点击版本号可查看面向用户的更新记录。产品经理接手请先看 [`docs/PRODUCT_HANDOFF.md`](docs/PRODUCT_HANDOFF.md) 和 [`docs/PRD.md`](docs/PRD.md)；项目接续、需求、架构、运维和安全说明统一从 [`docs/AI.md`](docs/AI.md) 开始阅读。当前开发状态见 [`STATUS.md`](STATUS.md)，开发变更历史见 [`CHANGELOG.md`](CHANGELOG.md)。
+当前版本为 `2.2.9`。应用左下角显示当前版本，点击版本号可查看面向用户的更新记录。产品经理接手请先看 [`docs/PRODUCT_HANDOFF.md`](docs/PRODUCT_HANDOFF.md) 和 [`docs/PRD.md`](docs/PRD.md)；项目接续、需求、架构、运维和安全说明统一从 [`docs/AI.md`](docs/AI.md) 开始阅读。当前开发状态见 [`STATUS.md`](STATUS.md)，开发变更历史见 [`CHANGELOG.md`](CHANGELOG.md)。
 
 本仓库现在是单机版独立项目，可单独 clone、开发、测试、打包和发版；父项目 `QuarkfanTools` 只通过 submodule 引用本仓库。它承载 2.x 业务延续线，面向当前客户问题、当前功能完善、当前安装包发布和端到端验证。父项目中的多中心拆分是 3.0/5.0 长期平台化规划，不是本仓库当前开发的强依赖。新 session 请先阅读 [`AGENTS.md`](AGENTS.md)、[`docs/AI.md`](docs/AI.md) 和 [`STATUS.md`](STATUS.md)，再进入相关代码。
 
@@ -18,6 +18,7 @@ QuarkfanTools 是运行在 macOS 上的本地多 IM Skill Agent。安装包内�
 - 图片消息会自动下载并作为多模态输入交给模型；Skill 生成的图片或文件可通过内置 `lark-cli` 回复。
 - Agent 默认可调用当前机器人隔离身份下的 `lark-cli`，用于读取飞书文档、Wiki、云盘及发送媒体消息。
 - 内置 Word、Excel、强制多模态视觉解析的 PowerPoint，以及 `video-tools` 视频处理 Skill，无需手动导入。
+- 内置 `browser-tools` Skill 和 Browser Agent Runtime 抽象，可在 Bot 显式授权后通过 browser-use 自主操作浏览器；使用用户 Chrome 或执行敏感动作前会请求 Owner 确认，结果保留截图、步骤和产物目录。
 - 每个连续会话使用独立 workspace；存储管理页可查看占用并清理过期或全部会话数据，保留机器人配置、飞书授权和用户 Skills。
 - 本地技能市场展示 Skill 来源和描述，可删除用户导入的 Skill；Git 市场可配置 HTTPS 仓库并由应用内置 Git 客户端同步，无需本机安装 Git。
 - Skill 市场支持自然语言规则校验，用户可选择生效规则，导入后自动评审，也可手动触发；本地导入 Skill 命中可修复问题时提供一键修改。
@@ -70,8 +71,11 @@ npm run dev
 生成 Apple Silicon / arm64 安装包：
 
 ```bash
+scripts/install-arm64-browser-use-runtime.sh
 npm run pack:mac
 ```
+
+`scripts/install-arm64-browser-use-runtime.sh` 用于准备 Browser Agent 所需的内嵌 standalone Python 3.12、browser-use 和 mcp runtime。正式安装包只允许把 Chrome 作为用户外部前提；不能要求客户预装 Python、pip、uv、brew 或 browser-use。`npm run pack:mac` 会在 `pack:prepare` 阶段强校验该 runtime，缺失时会失败。
 
 等价的单独构建命令：
 

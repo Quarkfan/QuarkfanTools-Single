@@ -19,8 +19,9 @@ QuarkfanTools 是面向非开发环境交付的 macOS 小工具。用户配置�
 ### 3.1 模型配置
 
 - 支持配置一个或多个兼容 Claude Messages API 和工具调用的 MODEL PROVIDER。
-- 每个 MODEL PROVIDER 支持配置 Provider ID、名称、Base URL、模型名、API Key 环境变量名、API Key、启停状态和是否支持多模态能力。
+- 每个 MODEL PROVIDER 支持配置 Provider ID、名称、Base URL、模型名、API Key 环境变量名、API Key、接口兼容模式（Anthropic-compatible / OpenAI-compatible）、启停状态和是否支持多模态能力。
 - 旧版单模型字段必须自动迁移为第一个 MODEL PROVIDER，并继续保留兼容字段，避免升级后旧配置失效。
+- Runtime 按能力需求筛选 Provider：Claude Agent 主链路默认使用 Anthropic-compatible；browser-use 浏览器任务优先使用 OpenAI-compatible，并可回退到 Anthropic-compatible。
 - 系统设置必须独立于 MODEL PROVIDER，支持配置 MODEL PROVIDER 使用策略：轮流或随机。
 - 系统设置必须支持失败切换开关；开启后，当前轮流或随机命中的 Provider 调用失败时，应按候选顺序尝试下一个完整 Provider；关闭时保持失败即报错。
 - 视觉模型调用只能选择已启用、配置完整且开启多模态的 Provider；普通 Agent 和文本后处理调用只选择已启用且 Base URL、模型名、API Key 完整的 Provider。
@@ -107,6 +108,7 @@ QuarkfanTools 是面向非开发环境交付的 macOS 小工具。用户配置�
 - 不支持全量通配授权；新增 Skill 必须由用户显式勾选后才能被机器人使用。
 - Skill 可维护自身 `knowledge/`、`references/` 和 `scripts/`。
 - 应用应内置 `video-tools` Skill，支持 MP4/MOV/WebM 格式转换、截帧提取、视频转 GIF、视频编码/分辨率/时长/码率等信息分析，以及关键帧多模态分析生成视频内容摘要；视频处理默认使用安装包内嵌 arm64 `ffmpeg/ffprobe`，不得要求普通用户预装命令行工具。
+- 应用应内置 `nmpa-cosmetics-search` Skill，支持从国家药监局官方化妆品数据查询入口 `https://www.nmpa.gov.cn/datasearch/home-index.html#category=hzp` 检索化妆品备案/注册信息，重点读取产品标签样稿中的成分、功效宣称、使用方法、注意事项、净含量和合规标识，并基于官方页面与标签样稿整理产品介绍；无法自动读取官方页面时必须明确降级为人工查询步骤，不得编造备案信息。
 
 ### 3.4 消息、会话与多模态
 

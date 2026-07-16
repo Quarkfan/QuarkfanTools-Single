@@ -1,7 +1,17 @@
+import { BROWSER_AGENT_CAPABILITY_ID } from "./browser-agent.js";
 import type { BotConfig, CapabilityDefinition, CapabilityGovernanceDiagnostic, CustomAppSummary, McpServerConfig, SkillSummary, SuiteSummary } from "./types.js";
 
 export function capabilityDefinitions(skills: SkillSummary[], customApps: CustomAppSummary[], suites: SuiteSummary[] = [], mcpServers: McpServerConfig[] = []): CapabilityDefinition[] {
   return [
+    {
+      kind: "runtime",
+      id: BROWSER_AGENT_CAPABILITY_ID,
+      name: "浏览器 Agent 自动化",
+      description: "允许 Skill 或客户请求通过 browser-use 自主操作浏览器；使用用户 Chrome 或敏感动作前必须请求 Owner 确认，结果需带截图和审计产物。",
+      source: "builtin",
+      enabled: true,
+      tags: ["browser-use", "playwright", "approval"]
+    },
     {
       kind: "runtime",
       id: "lark-chat-list-viewer",

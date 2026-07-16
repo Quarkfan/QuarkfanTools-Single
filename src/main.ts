@@ -50,6 +50,7 @@ let wecomChatListStatus: Record<string, { level: LogEntry["level"]; text: string
 const systemThemeMedia = window.matchMedia("(prefers-color-scheme: dark)");
 const WECOM_PROVIDER_CLOSED_MESSAGE = "企业微信 Provider 因官方能力限制暂时封闭。当前版本不会启动企业微信监听、轮询、聊天列表获取或结果投递；已填写配置会保留，后续方案明确后再开放。";
 const LARK_CHAT_LIST_VIEWER_CAPABILITY_ID = "lark-chat-list-viewer";
+const BROWSER_AGENT_CAPABILITY_ID = "browser-agent-automation";
 
 function appendLocalLog(level: LogEntry["level"], message: string, detail?: string, botId?: string): void {
   logs = [...logs.slice(-499), {
@@ -144,6 +145,7 @@ function modelProviders(config: AppConfig): NonNullable<AppConfig["model"]["prov
     model: config.model.model,
     apiKeyEnv: config.model.apiKeyEnv || "ANTHROPIC_AUTH_TOKEN",
     apiKey: config.model.apiKey,
+    compatibilityMode: config.model.compatibilityMode === "openai" ? "openai" : "anthropic",
     multimodalEnabled: config.model.multimodalEnabled,
     enabled: true
   }];
@@ -2015,12 +2017,16 @@ function renderBotEditor(): string {
       </section>
       <section class="${sectionClass("capabilities")}" data-bot-editor-panel="capabilities">
       <div class="skill-access">
-        <div class="skill-access-heading"><span>运行台诊断能力</span><small>${bot.capabilityRefs?.filter((ref) => ref.kind === "runtime" && ref.enabled).length ?? 0} / 1 已授权</small></div>
-        <small>诊断能力只用于本机 UI，不进入 Agent、命令或定时任务。默认不授权给任何 Bot。</small>
+        <div class="skill-access-heading"><span>运行时内置能力</span><small>${bot.capabilityRefs?.filter((ref) => ref.kind === "runtime" && ref.enabled).length ?? 0} / 2 已授权</small></div>
+        <small>运行时能力默认不授权。浏览器 Agent 自动化可进入 Agent，请只授权给可信 Bot；使用用户 Chrome 或敏感操作前会请求 Owner 确认。</small>
         <div class="skill-check-list">
           <label class="check">
             <input type="checkbox" data-edit-bot-runtime="${bot.id}" value="${LARK_CHAT_LIST_VIEWER_CAPABILITY_ID}" ${botHasCapability(bot, "runtime", LARK_CHAT_LIST_VIEWER_CAPABILITY_ID) ? "checked" : ""}/>
             <span><strong>飞书对话列表诊断</strong><small>允许运行台用当前 Bot 的 bot 身份调用 lark-cli im +chat-list，并按 chat_id 关联本地会话时间线。</small></span>
+          </label>
+          <label class="check">
+            <input type="checkbox" data-edit-bot-runtime="${bot.id}" value="${BROWSER_AGENT_CAPABILITY_ID}" ${botHasCapability(bot, "runtime", BROWSER_AGENT_CAPABILITY_ID) ? "checked" : ""}/>
+            <span><strong>浏览器 Agent 自动化</strong><small>允许 browser-use 根据 Skill 或客户要求自主操作浏览器；返回结果需带截图产物，敏感动作和用户 Chrome 模式需 Owner 确认。</small></span>
           </label>
         </div>
       </div>
@@ -2322,6 +2328,7 @@ function renderModelProviderRows(c: AppConfig): string {
           <label><span>启用</span><select name="modelProviderEnabled"><option value="true" ${provider.enabled ? "selected" : ""}>启用</option><option value="false" ${!provider.enabled ? "selected" : ""}>停用</option></select></label>
           <label class="command-wide"><span>Claude Base URL${helpButton("baseUrl")}</span><input name="modelProviderBaseUrl" type="url" value="${escapeHtml(provider.baseUrl)}" placeholder="服务商提供的 Claude / Anthropic 兼容地址" /></label>
           <label><span>模型${helpButton("model")}</span><input name="modelProviderModel" value="${escapeHtml(provider.model)}" /></label>
+          <label><span>接口兼容模式</span><select name="modelProviderCompatibilityMode"><option value="anthropic" ${provider.compatibilityMode !== "openai" ? "selected" : ""}>Anthropic-compatible</option><option value="openai" ${provider.compatibilityMode === "openai" ? "selected" : ""}>OpenAI-compatible</option></select><small>browser-use 优先使用 OpenAI-compatible Provider，也可回退到 Anthropic-compatible；Claude Agent 主链路继续优先使用 Anthropic-compatible。</small></label>
           <label><span>API Key${helpButton("apiKey")}</span><input name="modelProviderApiKey" type="password" value="${escapeHtml(provider.apiKey)}" /></label>
           <label><span>API Key 环境变量</span><input name="modelProviderApiKeyEnv" value="${escapeHtml(provider.apiKeyEnv || "ANTHROPIC_AUTH_TOKEN")}" /></label>
           <label><span>多模态视觉能力${helpButton("multimodalEnabled")}</span><select name="modelProviderMultimodal"><option value="true" ${provider.multimodalEnabled ? "selected" : ""}>启用</option><option value="false" ${!provider.multimodalEnabled ? "selected" : ""}>禁用</option></select></label>
@@ -3530,7 +3537,9 @@ function bindEvents(): void {
         kind: "runtime" as const,
         id,
         enabled: true,
-        policy: { allowAgentUse: false, allowCommandUse: false, allowScheduledUse: false, requireOwnerApproval: false }
+        policy: id === BROWSER_AGENT_CAPABILITY_ID
+          ? { allowAgentUse: true, allowCommandUse: false, allowScheduledUse: false, requireOwnerApproval: true }
+          : { allowAgentUse: false, allowCommandUse: false, allowScheduledUse: false, requireOwnerApproval: false }
       })),
       ...[...selectedMcps].map((id) => ({
         kind: "mcp" as const,
@@ -3602,6 +3611,7 @@ function bindEvents(): void {
       model: "",
       apiKey: "",
       apiKeyEnv: "ANTHROPIC_AUTH_TOKEN",
+      compatibilityMode: "anthropic",
       multimodalEnabled: true
     }];
     snapshot = { ...snapshot, config: next };
@@ -3631,6 +3641,7 @@ function bindEvents(): void {
     const providerModels = form.getAll("modelProviderModel").map(String);
     const providerApiKeys = form.getAll("modelProviderApiKey").map(String);
     const providerApiKeyEnvs = form.getAll("modelProviderApiKeyEnv").map(String);
+    const providerCompatibilityModes = form.getAll("modelProviderCompatibilityMode").map(String);
     const providerMultimodal = form.getAll("modelProviderMultimodal").map(String);
     next.model.providers = providerIds.map((id, index) => ({
       id: sanitizeModelProviderId(id, index),
@@ -3640,6 +3651,7 @@ function bindEvents(): void {
       model: providerModels[index]?.trim() ?? "",
       apiKey: providerApiKeys[index] ?? "",
       apiKeyEnv: providerApiKeyEnvs[index]?.trim() || "ANTHROPIC_AUTH_TOKEN",
+      compatibilityMode: providerCompatibilityModes[index] === "openai" ? "openai" : "anthropic",
       multimodalEnabled: providerMultimodal[index] !== "false"
     }));
     if (next.model.providers.length === 0) {
@@ -3651,6 +3663,7 @@ function bindEvents(): void {
         model: "",
         apiKey: "",
         apiKeyEnv: "ANTHROPIC_AUTH_TOKEN",
+        compatibilityMode: "anthropic",
         multimodalEnabled: true
       }];
     }

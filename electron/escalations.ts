@@ -1,6 +1,7 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { stateRoot } from "./paths.js";
+import { primaryProvider } from "./platform-connectors.js";
 import type { BotConfig, LarkMessage } from "./types.js";
 import type { EscalationRequest, EscalationType } from "./escalation-protocol.js";
 
@@ -20,11 +21,20 @@ export function escalationCard(bot: BotConfig, request: PendingEscalation): unkn
     config: { wide_screen_mode: true },
     header: { template: request.type === "approval" ? "orange" : "blue", title: { tag: "plain_text", content: `${bot.name} 请求人工${request.type === "approval" ? "授权" : "协助"}` } },
     elements: [
-      { tag: "markdown", content: `**请求编号：** ${request.id}\n\n${request.summary}` },
+      { tag: "div", text: { tag: "lark_md", content: `**请求编号：** ${request.id}\n\n${request.summary}` } },
       { tag: "hr" },
-      { tag: "markdown", content: `请直接回复机器人：\n\`${actionHint}\`` }
+      { tag: "div", text: { tag: "lark_md", content: `请直接回复机器人：\n\`${actionHint}\`` } }
     ]
   };
+}
+
+export function validateOwnerRecipient(bot: BotConfig): string | null {
+  if (!bot.ownerOpenId.trim()) return "该 Bot 未配置 Owner open_id。";
+  if (primaryProvider(bot) !== "lark") return null;
+  if (!/^ou_[A-Za-z0-9]+$/.test(bot.ownerOpenId.trim())) {
+    return "Owner 飞书 open_id 格式不正确，应填写以 ou_ 开头的 open_id，不要填写姓名、邮箱、user_id 或 chat_id。";
+  }
+  return null;
 }
 
 export async function addEscalation(bot: BotConfig, request: EscalationRequest, message: LarkMessage): Promise<PendingEscalation> {

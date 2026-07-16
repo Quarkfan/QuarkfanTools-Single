@@ -167,6 +167,8 @@ MCP 服务定义保存在全局配置 `config.mcpServers`，当前可保存 `std
 
 除了用户配置并经 Bot 授权的 MCP，Runtime 会始终注入一个内置 `playwright` stdio MCP。该服务由 `electron/default-mcp.ts` 生成，开发态指向仓库 `node_modules/@playwright/mcp/cli.js`，打包态指向 `resources/app.asar/node_modules/@playwright/mcp/cli.js`，通过当前 Electron 可执行文件加 `ELECTRON_RUN_AS_NODE=1` 启动。默认参数为 `--headless --isolated --browser chrome --output-dir <workspace>/.playwright --output-mode file`，因此浏览器上下文不复用用户日常 Chrome 登录态，截图和 trace 等产物落在当前会话 workspace。Claude allowed tools 只加入 Playwright 暴露的 `browser_*` 工具名，不把任意 MCP 配置权限扩大给未授权 Bot。
 
+Browser Agent Runtime 是 2.2.8 起新增的受控浏览器自动化抽象。Agent 或 Skill 不直接启动 browser-use、Chrome 或 Playwright；需要自主操作浏览器时只能输出 `BROWSER_AGENT_TASK` 协议，由 `electron/browser-agent.ts` 统一检查 Bot 是否授权内置 runtime capability `browser-agent-automation`、是否需要 Owner 审批、是否存在可用 MODEL PROVIDER（OpenAI-compatible 优先，Anthropic-compatible 回退）、以及 `runtime/browser-use/<arch>/bin/python` 与 `qft-browser-use-runner.py` 是否可用。任务产物写入当前会话 workspace 的 `.browser-agent/<run-id>/`，标准结果包含步骤、截图、产物目录、Browser Agent session key 和可选的敏感动作审批信息。`isolated` 模式不是每轮一次性无状态浏览器；主进程会按 Bot、Skill、chat_id 和 sender_id 派生稳定 session key，并把 browser-use profile 持久化到 `.browser-agent-sessions/<session-key>/profile/`，后续同一客户/同一系统的多轮请求会复用登录态、cookie 和本地存储。涉及扫码登录、二维码、OAuth、SSO 或企业微信登录时会自动启用 keep-alive，runner 返回二维码截图后使用 `BrowserSession.stop()` 保留受控浏览器进程和 CDP 地址，下一轮优先重连该会话；如果活会话已失效，则用同一 profile 重开。`user-chrome` 模式允许连接或打开用户本机 Chrome，但执行前必须向 Owner 和用户说明期间不要操作电脑、鼠标、键盘或浏览器窗口，避免影响自动化点击和填写；它是需要用户日常浏览器状态时的高级模式，不是 Browser Agent 成功运行的默认标准。
+
 MCP 诊断由主进程通过只读 IPC 暴露给渲染层。诊断不会启动长期 MCP 会话，只检查当前配置的启用状态、传输类型、stdio 命令是否能在 `cwd` 或 `PATH` 中解析、HTTP/SSE URL 是否存在、`cwd` 是否可读、环境变量是否缺值，以及该 MCP 已授权给哪些 Bot。能力页据此展示 `OK/WARN/ERROR`，用于在真正进入 Agent 前发现配置问题。
 
 命令机制位于消息主流程的资源准备之后、通用 Agent 调用之前：

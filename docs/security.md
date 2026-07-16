@@ -20,6 +20,7 @@
 - 定时任务只能在当前 Bot 已授权且 policy 允许定时调用的范围内调用目标能力，不允许通过任务定义绕过命令或能力授权边界。失败运行会向任务投递 chat 发送告警，但告警发送失败不能改变原始运行状态。
 - MCP 服务只能来自本地配置，不允许通过聊天即时创建并执行；未授权 MCP 不进入当前 Bot 的 Agent 上下文。HTTP / SSE MCP 目前只允许保存 URL 和展示诊断，不会注入 Agent、命令或定时任务。
 - 内置默认 Playwright MCP 会随每次 Agent 会话注入，提供网页访问、点击、表单、网络请求查看和截图工具。它使用隔离 headless 浏览器会话，不复用用户日常浏览器 profile 或登录态；产物写入当前会话 workspace 的 `.playwright/`，受会话清理边界管理。
+- Browser Agent Runtime 使用内置 `browser-tools` Skill 和 `BROWSER_AGENT_TASK` 协议接入 browser-use。Skill 不能直接启动浏览器、Chrome、Playwright 或 Python runtime；主进程会先检查 Bot 授权、Owner 审批、Provider 兼容模式和 browser-use runtime 可用性。默认 `isolated` 模式使用 QuarkfanTools 受控 browser-use profile，并按 Bot / Skill / chat_id / sender_id 持久化到 `.browser-agent-sessions/`，用于多轮复用登录态；该目录仍属于运行态数据，不应暴露给 Skill 任意读取或导出。扫码、OAuth、SSO 或企业微信登录会保活受控浏览器会话，以便用户扫码后下一轮继续使用同一 profile。使用用户 Chrome 前必须提醒用户执行期间不要操作电脑；提交、付款、删除、发布、发送消息、权限或密钥变更等敏感动作必须暂停确认，不能因为已有登录态而跳过二次确认。任务产物写入当前会话 `.browser-agent/` 目录，返回给飞书用户时应附带截图或截图路径，避免用户看不到本机浏览器状态。
 - 删除本地导入 Skill 时同步撤销所有机器人对该名称的授权，避免同名市场或内置 Skill 自动继承权限。
 - Skill 导入冲突解决只在主进程分析受管本地 Skill 目录后执行；“自己编辑”仅打开用户选择的源目录 `SKILL.md` 和已发现的既有本地 `SKILL.md`，不接受渲染层传入任意文件路径。
 - GUI 打开资源所在目录只允许已发现的 Skill、自定义应用和套件。渲染层只传资源类型和 ID，主进程重新解析目录，不接受任意路径打开请求。

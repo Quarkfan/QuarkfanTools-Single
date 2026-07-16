@@ -16,7 +16,7 @@
 
 ## 2. 当前一句话状态
 
-当前主线版本是 `2.2.7`。2.0 系列的主要能力已经完成代码落地和文档整理，企业微信 Provider 因官方能力限制暂时封闭；后续开发内容应由产品明确优先级后再推进。当前最明确的技术待办是：真实飞书端到端验证、真实 MCP 服务端到端验证、签名/公证/发布自动化，以及产品决定的高级扩展。
+当前主线版本是 `2.2.9`。2.0 系列的主要能力已经完成代码落地和文档整理，企业微信 Provider 因官方能力限制暂时封闭；后续开发内容应由产品明确优先级后再推进。当前最明确的技术待办是：真实飞书端到端验证、真实 MCP 服务端到端验证、签名/公证/发布自动化，以及产品决定的高级扩展。Browser Agent 的 arm64 Python/browser-use runtime 已提供本机构建脚本并完成内嵌 runtime PoC，2.2.9 打包产物已确认 extraResources 实际包含该 runtime。
 
 ## 3. 新接手阅读顺序
 
@@ -184,7 +184,7 @@ Agent 运行时会再把当前 Bot 已授权 Skill 复制到隔离目录：
 新开 Codex 会话时，可以直接发送以下指令：
 
 ```text
-这是 QuarkfanTools 项目，请先按顺序阅读 docs/AI.md、docs/PRODUCT_HANDOFF.md、docs/PRD.md、STATUS.md、docs/requirements.md、docs/2.0-e2e-checklist.md。当前 2.2.7 已完成主要 2.0 能力收口，企业微信 Provider 暂时封闭，1.x 系列封版，后续默认只考虑 arm64。接下来的开发内容由产品决定，请先基于 PRODUCT_HANDOFF 和 PRD 梳理“下一版可选方向、风险、验收口径和建议优先级”，不要直接写代码，等我确认方向后再进入实现。
+这是 QuarkfanTools 项目，请先按顺序阅读 docs/AI.md、docs/PRODUCT_HANDOFF.md、docs/PRD.md、STATUS.md、docs/requirements.md、docs/2.0-e2e-checklist.md。当前 2.2.9 已完成主要 2.0 能力收口，并新增 Browser Agent Runtime / browser-use 接入合同；企业微信 Provider 暂时封闭，1.x 系列封版，后续默认只考虑 arm64。接下来的开发内容由产品决定，请先基于 PRODUCT_HANDOFF 和 PRD 梳理“下一版可选方向、风险、验收口径和建议优先级”，不要直接写代码，等我确认方向后再进入实现。
 ```
 
 如果产品已经给出明确方向，可以把最后一句替换为：
@@ -244,12 +244,13 @@ release/v2.2.0/
 1. 版本号和文档同步。
 2. `npm test` 通过。
 3. `npm run pack:mac` 通过。
-4. 核对 app 版本号、主程序架构、内置 `lark-cli`、`wecom-cli` 和 Claude runtime 架构。
-5. `hdiutil verify` 校验 DMG。
-6. 挂载 DMG，确认包含 `QuarkfanTools.app` 和指向 `/Applications` 的快捷方式。
-7. 归档到 `release/vX.Y.Z/`。
-8. 清理 2.x 旧归档，只保留最近两个版本。
-9. 在 `STATUS.md` 记录命令、结果、归档路径、保留目录和未签名/未公证状态。
+4. Browser Agent 版本必须先确认 `runtime/browser-use/arm64/bin/python`、browser-use 和 mcp 已内嵌；只有 Chrome 可以作为用户外部前提，不能要求客户安装 Python/pip/uv/brew/browser-use。
+5. 核对 app 版本号、主程序架构、内置 `lark-cli`、`wecom-cli`、Claude runtime 和 Browser Agent Python runtime 架构。
+6. `hdiutil verify` 校验 DMG。
+7. 挂载 DMG，确认包含 `QuarkfanTools.app` 和指向 `/Applications` 的快捷方式，并确认包内 `Contents/Resources/runtime/browser-use/arm64/bin/python` 存在。
+8. 归档到 `release/vX.Y.Z/`。
+9. 清理 2.x 旧归档，只保留最近两个版本。
+10. 在 `STATUS.md` 记录命令、结果、归档路径、保留目录和未签名/未公证状态。
 
 ### 9.5 文档和应用内信息同步
 

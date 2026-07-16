@@ -1,11 +1,12 @@
-import type { AppConfig, ModelProviderConfig } from "./types.js";
+import type { AppConfig, ModelProviderCompatibilityMode, ModelProviderConfig } from "./types.js";
 
 const roundRobinIndexes = new Map<string, number>();
 
-export function completeModelProviders(config: AppConfig, options: { requireMultimodal?: boolean } = {}): ModelProviderConfig[] {
+export function completeModelProviders(config: AppConfig, options: { requireMultimodal?: boolean; compatibilityMode?: ModelProviderCompatibilityMode } = {}): ModelProviderConfig[] {
   return modelProviders(config)
     .filter((provider) => provider.enabled)
     .filter((provider) => provider.baseUrl && provider.model && provider.apiKey)
+    .filter((provider) => !options.compatibilityMode || (provider.compatibilityMode ?? "anthropic") === options.compatibilityMode)
     .filter((provider) => !options.requireMultimodal || provider.multimodalEnabled);
 }
 
@@ -17,7 +18,7 @@ export function hasMultimodalModelProvider(config: AppConfig): boolean {
   return completeModelProviders(config, { requireMultimodal: true }).length > 0;
 }
 
-export function modelProviderAttempts(config: AppConfig, scope: string, options: { requireMultimodal?: boolean } = {}): ModelProviderConfig[] {
+export function modelProviderAttempts(config: AppConfig, scope: string, options: { requireMultimodal?: boolean; compatibilityMode?: ModelProviderCompatibilityMode } = {}): ModelProviderConfig[] {
   const providers = completeModelProviders(config, options);
   if (providers.length <= 1) return providers;
   const mode = config.model.strategy?.mode ?? "round-robin";
@@ -42,6 +43,7 @@ function modelProviders(config: AppConfig): ModelProviderConfig[] {
     model: config.model.model,
     apiKeyEnv: config.model.apiKeyEnv,
     apiKey: config.model.apiKey,
+    compatibilityMode: config.model.compatibilityMode === "openai" ? "openai" : "anthropic",
     multimodalEnabled: config.model.multimodalEnabled,
     enabled: true
   }];

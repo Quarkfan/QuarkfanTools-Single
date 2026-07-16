@@ -12,6 +12,14 @@ test("discovers built-in video tools skill", async () => {
   assert.match(videoTools?.description ?? "", /video/i);
 });
 
+test("discovers built-in nmpa cosmetics search skill", async () => {
+  const skills = await discoverSkills();
+  const nmpa = skills.find((skill) => skill.name === "nmpa-cosmetics-search");
+  assert.ok(nmpa);
+  assert.match(nmpa.description, /国家药监局|化妆品/);
+  assert.match(await readFile(path.resolve("builtin-skills/nmpa-cosmetics-search/SKILL.md"), "utf8"), /产品标签样稿/);
+});
+
 test("resolves local skill import conflicts by keeping or overwriting", async () => {
   const unique = `qft-test-skill-${Date.now()}`;
   const sourceRoot = await mkdir(path.join(os.tmpdir(), `${unique}-source`), { recursive: true }).then(() => path.join(os.tmpdir(), `${unique}-source`));

@@ -301,6 +301,7 @@ export interface AppConfig {
     model: string;
     apiKeyEnv: string;
     apiKey: string;
+    compatibilityMode?: ModelProviderCompatibilityMode;
     multimodalEnabled: boolean;
     providers?: ModelProviderConfig[];
     strategy?: {
@@ -345,8 +346,63 @@ export interface ModelProviderConfig {
   model: string;
   apiKeyEnv: string;
   apiKey: string;
+  compatibilityMode?: ModelProviderCompatibilityMode;
   multimodalEnabled: boolean;
   enabled: boolean;
+}
+
+export type ModelProviderCompatibilityMode = "anthropic" | "openai";
+
+export type BrowserAgentMode = "isolated" | "user-chrome";
+
+export interface BrowserAgentTaskRequest {
+  goal: string;
+  startUrl?: string;
+  browserMode?: BrowserAgentMode;
+  sessionKey?: string;
+  persistSession?: boolean;
+  keepAlive?: boolean;
+  requireOwnerApproval?: boolean;
+  skillId?: string;
+  source?: "skill" | "command" | "agent" | "manual";
+  requester?: {
+    chatId?: string;
+    senderId?: string;
+    messageId?: string;
+  };
+  artifacts?: Array<"screenshots" | "steps" | "trace" | "downloads">;
+  riskPolicy?: "confirm-sensitive-actions" | "read-only" | "manual-only";
+  maxSteps?: number;
+}
+
+export interface BrowserAgentTaskResult {
+  status: "success" | "completed" | "failed" | "needs-approval" | "unavailable";
+  summary: string;
+  steps: Array<{
+    index: number;
+    action: string;
+    url?: string;
+    screenshot?: string;
+  }>;
+  screenshots: Array<{
+    type: "initial" | "step" | "final" | "error" | "approval";
+    path: string;
+    caption: string;
+  }>;
+  artifactsDir: string;
+  session?: {
+    key: string;
+    profileDir: string;
+    metadataPath?: string;
+    cdpUrl?: string;
+    pid?: number | null;
+    keptAlive?: boolean;
+  };
+  approval?: {
+    reason: string;
+    proposedAction: string;
+  };
+  error?: string;
 }
 
 export interface SkillSummary {

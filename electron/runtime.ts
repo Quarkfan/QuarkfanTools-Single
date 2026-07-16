@@ -16,7 +16,7 @@ import { stateRoot } from "./paths.js";
 import { conversationKey } from "./conversation.js";
 import { SessionStore } from "./sessions.js";
 import { syncSkillMarket } from "./skill-market.js";
-import { addEscalation, completeEscalation, escalationCard, getEscalation, ownerDecision, parseEscalation } from "./escalations.js";
+import { addEscalation, completeEscalation, escalationCard, getEscalation, ownerDecision, parseEscalation, validateOwnerRecipient } from "./escalations.js";
 import { TaskLimiter } from "./task-limiter.js";
 import { addDeferredTask, continueTaskId, getDeferredTask, parseDeferredTask, updateDeferredTask, type DeferredTask } from "./deferred-tasks.js";
 import { parseLarkCachedFileRequest } from "./lark-cached-file-protocol.js";
@@ -24,6 +24,8 @@ import { cacheMessageResources } from "./file-cache.js";
 import { commandHelpText, commandPrompt, findCommandBinding, parseSlashCommand } from "./commands.js";
 import { botCapabilityRefs, resolveBotCapabilities } from "./capabilities.js";
 import { capabilityOwnerApprovalReason } from "./capability-approval.js";
+import { BROWSER_AGENT_CAPABILITY_ID, browserAgentOwnerSummary, browserAgentRequiresOwnerApproval, runBrowserAgentTask } from "./browser-agent.js";
+import { parseBrowserAgentTask } from "./browser-agent-protocol.js";
 import { appendCapabilityAudit, auditCapability } from "./capability-audit.js";
 import { executeCapabilityTarget, type WorkflowStepExecutionEvent } from "./capability-executor.js";
 import { resolveExecutableCapabilityBinding } from "./executable-capability-bindings.js";
@@ -626,24 +628,35 @@ export class QuarkfanToolsRuntime extends EventEmitter {
       const replyStartedAt = Date.now();
       const escalation = parseEscalation(result.response);
       const deferred = parseDeferredTask(result.response);
+      const browserTask = parseBrowserAgentTask(result.response);
       let finalReply = result.response;
       if (deferred) {
         const task = await addDeferredTask(bot, deferred, message, key);
         finalReply = `${deferred.summary}\n\n如需继续等待下载并完成深度分析，请回复：/continue ${task.id}`;
         await this.replyToMessage(bot, message.messageId, finalReply);
         await this.logger.write("info", "已创建待确认下载任务", `${task.id} / ${deferred.summary}`, bot.id);
+      } else if (browserTask) {
+        finalReply = await this.handleBrowserAgentTask(bot, message, browserTask, resourcesDir);
+        await this.replyToMessage(bot, message.messageId, finalReply);
       } else if (escalation && bot.ownerOpenId) {
-        const pending = await addEscalation(bot, escalation, message);
-        try {
-          await this.sendCardToUser(bot, bot.ownerOpenId, escalationCard(bot, pending), `owner-${bot.id}-${pending.id}`);
-          finalReply = `这个问题需要人工${pending.type === "approval" ? "授权" : "协助"}，我已私聊 Owner 跟进（请求 ${pending.id}）。`;
+        const ownerError = validateOwnerRecipient(bot);
+        if (ownerError) {
+          finalReply = `这个问题需要人工协助，但目前无法联系配置的 Owner：${ownerError}`;
           await this.replyToMessage(bot, message.messageId, finalReply);
-          await this.logger.write("info", "已向 Owner 发送人工请求", `${pending.id} / ${pending.summary}`, bot.id);
-        } catch (error) {
-          finalReply = "这个问题需要人工协助，但目前无法联系配置的 Owner。请管理员确认 Owner open_id 正确，并且该用户有应用使用权限。";
-          await this.replyToMessage(bot, message.messageId, finalReply);
-          await completeEscalation(bot, pending.id);
-          await this.logger.write("error", "向 Owner 发送人工请求失败", String(error), bot.id);
+          await this.logger.write("error", "Owner 配置不正确，未发送人工请求", ownerError, bot.id);
+        } else {
+          const pending = await addEscalation(bot, escalation, message);
+          try {
+            await this.sendCardToUser(bot, bot.ownerOpenId, escalationCard(bot, pending), `owner-${bot.id}-${pending.id}`);
+            finalReply = `这个问题需要人工${pending.type === "approval" ? "授权" : "协助"}，我已私聊 Owner 跟进（请求 ${pending.id}）。`;
+            await this.replyToMessage(bot, message.messageId, finalReply);
+            await this.logger.write("info", "已向 Owner 发送人工请求", `${pending.id} / ${pending.summary}`, bot.id);
+          } catch (error) {
+            finalReply = "这个问题需要人工协助，但目前无法联系配置的 Owner。请管理员确认 Owner open_id 正确，并且该用户有应用使用权限。";
+            await this.replyToMessage(bot, message.messageId, finalReply);
+            await completeEscalation(bot, pending.id);
+            await this.logger.write("error", "向 Owner 发送人工请求失败", String(error), bot.id);
+          }
         }
       } else {
         await this.replyToMessage(bot, message.messageId, result.response);
@@ -1218,7 +1231,8 @@ export class QuarkfanToolsRuntime extends EventEmitter {
     reason: string;
     userInput: string;
   }): Promise<string> {
-    if (!bot.ownerOpenId) return `${options.label} 指向的能力需要 Owner 审批，但该 Bot 未配置 Owner open_id。`;
+    const ownerError = validateOwnerRecipient(bot);
+    if (ownerError) return `${options.label} 指向的能力需要 Owner 审批，但目前无法联系配置的 Owner：${ownerError}`;
     const pending = await addEscalation(bot, {
       id: randomUUID().slice(0, 8),
       type: "approval",
@@ -1237,6 +1251,47 @@ export class QuarkfanToolsRuntime extends EventEmitter {
       await this.logger.write("error", "向 Owner 发送能力审批请求失败", String(error), bot.id);
       return `${options.label} 需要 Owner 审批，但目前无法联系配置的 Owner。请管理员确认 Owner open_id 正确，并且该用户有应用使用权限。`;
     }
+  }
+
+  private async handleBrowserAgentTask(bot: BotConfig, message: ChatMessage, task: import("./types.js").BrowserAgentTaskRequest, workspace: string): Promise<string> {
+    const ref = botCapabilityRefs(bot).find((item) => item.enabled && item.kind === "runtime" && item.id === BROWSER_AGENT_CAPABILITY_ID);
+    if (!ref || ref.policy?.allowAgentUse === false) {
+      return "该请求需要使用浏览器 Agent 自动化，但当前 Bot 未授权“浏览器 Agent 自动化”。请管理员在 Bot 能力中显式授权后重试。";
+    }
+    if (browserAgentRequiresOwnerApproval(task) || ref.policy?.requireOwnerApproval) {
+      const ownerError = validateOwnerRecipient(bot);
+      if (ownerError) return `浏览器 Agent 任务需要 Owner 确认，但目前无法联系配置的 Owner：${ownerError}`;
+      const pending = await addEscalation(bot, {
+        id: randomUUID().slice(0, 8),
+        type: "approval",
+        summary: browserAgentOwnerSummary(bot, task)
+      }, message);
+      try {
+        await this.sendCardToUser(bot, bot.ownerOpenId, escalationCard(bot, pending), `owner-${bot.id}-${pending.id}`);
+        await this.logger.write("info", "已向 Owner 发送浏览器 Agent 审批请求", `${pending.id} / ${task.goal}`, bot.id);
+        return [
+          `这个请求需要浏览器 Agent 自动化，我已私聊 Owner 确认（请求 ${pending.id}）。`,
+          task.browserMode === "user-chrome" ? "注意：如果 Owner 允许使用用户 Chrome，执行期间请不要操作电脑、鼠标、键盘或浏览器窗口，避免影响自动化点击和填写。" : "",
+          "涉及提交、付款、删除、发布、发送消息、权限或密钥变更等敏感动作时，仍会在执行前暂停确认。"
+        ].filter(Boolean).join("\n");
+      } catch (error) {
+        await completeEscalation(bot, pending.id);
+        await this.logger.write("error", "向 Owner 发送浏览器 Agent 审批请求失败", String(error), bot.id);
+        return "浏览器 Agent 任务需要 Owner 确认，但目前无法联系配置的 Owner。请管理员确认 Owner open_id 正确，并且该用户有应用使用权限。";
+      }
+    }
+    const browserResult = await runBrowserAgentTask(this.config, task, { bot, workspace });
+    const screenshotLines = browserResult.screenshots.length
+      ? ["", "截图产物：", ...browserResult.screenshots.map((item) => `- ${item.caption}: ${item.path}`)]
+      : ["", "本次没有生成截图；如果来自飞书请求，请管理员检查 browser-use runtime 是否可用。"];
+    return [
+      browserResult.summary,
+      browserResult.status === "unavailable" ? "当前浏览器 Agent runtime 尚不可用或缺少可用 MODEL PROVIDER。" : "",
+      `产物目录：${browserResult.artifactsDir}`,
+      browserResult.session ? `浏览器会话：${browserResult.session.key}` : "",
+      browserResult.session?.keptAlive ? "浏览器会话已保活，可在扫码/人工授权后继续发送下一轮请求复用登录态。" : "",
+      ...screenshotLines
+    ].filter(Boolean).join("\n");
   }
 
   private authorizedSuiteContexts(bot: BotConfig, botSkills: SkillSummary[]): ClaudeSuiteContext[] {

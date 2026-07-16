@@ -6,7 +6,7 @@
 
 QuarkfanTools 是一个自包含的 macOS 多 IM Skill Agent。用户配置兼容 Claude Messages API 的模型和一个或多个机器人；当前正式开放飞书 Provider，应用通过飞书 IM Provider 监听消息，使用 Claude Agent SDK 在机器人隔离的会话 workspace 中匹配和执行获授权 Skills，再通过原消息平台回复。企业微信 Provider 的代码、配置兼容层和 CLI 参考缓存保留，但因官方能力限制，当前 UI 与运行时入口暂时封闭。
 
-当前版本 `2.2.7`。单机版源码已经迁移为独立仓库 `git@github.com:Quarkfan/QuarkfanTools-Single.git`，父项目 `QuarkfanTools` 通过 submodule 引用本仓库；后续单机版开发、测试、打包和发版均在本仓库内完成。当前状态、风险和下一步见 [`../STATUS.md`](../STATUS.md)。
+当前版本 `2.2.9`。单机版源码已经迁移为独立仓库 `git@github.com:Quarkfan/QuarkfanTools-Single.git`，父项目 `QuarkfanTools` 通过 submodule 引用本仓库；后续单机版开发、测试、打包和发版均在本仓库内完成。当前状态、风险和下一步见 [`../STATUS.md`](../STATUS.md)。
 
 本仓库是 QuarkfanTools 2.x 单机版业务延续线。它要继续承载当前 macOS 本机产品、客户反馈、真实 IM 端到端验证、安装包发布、签名公证和 2.x 范围内的增量能力。父项目中的 Message Gateway、Context Hub、Model Hub、Capability Registry 等多模块拆分，是 3.0 甚至 5.0 的长期平台化规划，用于未来重构、抽象和多中心演进；不要把这些远期模块当作 2.x 当前开发的强依赖。
 
@@ -65,7 +65,11 @@ QuarkfanTools 是一个自包含的 macOS 多 IM Skill Agent。用户配置兼�
 | `electron/config.ts` | 配置加载、保存与旧版迁移 |
 | `electron/config-transfer.ts` | 用户授权后的完整配置导出/导入，高风险未脱敏排查迁移入口 |
 | `builtin-skills/video-tools/` | 内置视频处理 Skill，依赖打包内嵌 arm64 ffmpeg/ffprobe |
+| `builtin-skills/nmpa-cosmetics-search/` | 内置国家药监局化妆品查询 Skill，通过官方化妆品数据入口检索备案/注册信息并整理产品标签样稿要点 |
 | `scripts/prepare-arm64-ffmpeg.sh` | 打包前准备 arm64 ffmpeg/ffprobe runtime |
+| `builtin-skills/browser-tools/` | 内置浏览器 Agent Skill，通过受控 `BROWSER_AGENT_TASK` 协议请求 Runtime 操作浏览器 |
+| `scripts/install-arm64-browser-use-runtime.sh` | 首次打包前生成 arm64 standalone Python + browser-use + mcp runtime，客户侧不得依赖外部 Python |
+| `scripts/prepare-arm64-browser-use.sh` | 打包前强校验 Browser Agent runtime，缺 Python 或依赖不完整时阻止发版 |
 | `builtin-skills/` | 安装包内置 Office Skills |
 | `skills/` | 开发参考 Skills，不打入安装包 |
 

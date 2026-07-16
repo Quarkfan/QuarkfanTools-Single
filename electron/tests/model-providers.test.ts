@@ -18,9 +18,9 @@ function config(mode: "round-robin" | "random" = "round-robin", failoverOnFailur
       apiKey: "k1",
       multimodalEnabled: true,
       providers: [
-        { id: "p1", name: "P1", baseUrl: "https://p1.example", model: "claude-1", apiKeyEnv: "ANTHROPIC_AUTH_TOKEN", apiKey: "k1", multimodalEnabled: true, enabled: true },
-        { id: "p2", name: "P2", baseUrl: "https://p2.example", model: "claude-2", apiKeyEnv: "ANTHROPIC_AUTH_TOKEN", apiKey: "k2", multimodalEnabled: false, enabled: true },
-        { id: "draft", name: "Draft", baseUrl: "", model: "", apiKeyEnv: "ANTHROPIC_AUTH_TOKEN", apiKey: "", multimodalEnabled: true, enabled: true }
+        { id: "p1", name: "P1", baseUrl: "https://p1.example", model: "claude-1", apiKeyEnv: "ANTHROPIC_AUTH_TOKEN", apiKey: "k1", compatibilityMode: "anthropic", multimodalEnabled: true, enabled: true },
+        { id: "p2", name: "P2", baseUrl: "https://p2.example", model: "gpt-1", apiKeyEnv: "OPENAI_API_KEY", apiKey: "k2", compatibilityMode: "openai", multimodalEnabled: false, enabled: true },
+        { id: "draft", name: "Draft", baseUrl: "", model: "", apiKeyEnv: "ANTHROPIC_AUTH_TOKEN", apiKey: "", compatibilityMode: "anthropic", multimodalEnabled: true, enabled: true }
       ],
       strategy: { mode, failoverOnFailure }
     },
@@ -55,4 +55,10 @@ test("failover includes later model providers in selected order", () => {
 test("multimodal attempts exclude text-only providers", () => {
   const c = config("round-robin", true);
   assert.deepEqual(modelProviderAttempts(c, "test-vision", { requireMultimodal: true }).map((provider) => provider.id), ["p1"]);
+});
+
+test("compatibility mode filters providers for browser-use", () => {
+  const c = config("round-robin", true);
+  assert.deepEqual(completeModelProviders(c, { compatibilityMode: "openai" }).map((provider) => provider.id), ["p2"]);
+  assert.deepEqual(modelProviderAttempts(c, "test-openai", { compatibilityMode: "openai" }).map((provider) => provider.id), ["p2"]);
 });

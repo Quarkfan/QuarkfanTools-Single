@@ -26,6 +26,7 @@
         "model": "",
         "apiKeyEnv": "ANTHROPIC_AUTH_TOKEN",
         "apiKey": "",
+        "compatibilityMode": "anthropic",
         "multimodalEnabled": true,
         "enabled": true
       }

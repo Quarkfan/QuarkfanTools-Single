@@ -12,7 +12,7 @@
 
 首次使用需要：
 
-1. 在配置页的 “MODEL PROVIDER” 中配置一个或多个兼容 Claude Messages API 和工具调用的 Provider。每个 Provider 需要填写 Base URL、模型名和 API Key，并可单独启停和声明是否支持多模态。
+1. 在配置页的 “MODEL PROVIDER” 中配置一个或多个模型 Provider。每个 Provider 需要填写 Base URL、模型名、API Key 和接口兼容模式；Claude Agent 主链路通常选择 Anthropic-compatible，browser-use 浏览器任务优先使用 OpenAI-compatible Provider，也可以回退到 Anthropic-compatible Provider。
 2. 在 “系统设置” 中选择 MODEL PROVIDER 使用策略：轮流或随机；如需高可用，可开启“失败切换”，当前命中的 Provider 调用失败后会尝试下一个完整 Provider。
 3. 可选选择界面主题：跟随系统、浅色或深色。
 4. 新增机器人，选择消息平台。当前正式开放飞书，填写 App ID/App Secret；企业微信因官方能力限制暂时封闭，历史配置会保留但不能启动监听、轮询或投递。
@@ -163,6 +163,10 @@ Bot 编辑弹窗中的任务区以列表展示任务摘要和操作；列表中�
 配置完成后，还需要在 Bot 编辑弹窗中勾选“允许访问的 MCP”，并通过同一行的策略下拉决定是否开放给 Agent、命令和定时任务。只有被授权、已启用且传输类型为 `stdio` 的 MCP 才会进入该 Bot 的 Claude Agent SDK 上下文；当前只有 `stdio` MCP 可以作为命令映射或定时任务 capability 的直接目标。HTTP / SSE 现在只用于提前保存服务地址和治理诊断，不会注入运行时。
 
 应用还内置一个默认 Playwright MCP，不在配置页展示，也不需要单独授权。它让 Agent 默认拥有网页访问和验证能力，包括打开页面、点击、填写表单、读取页面结构、查看网络请求和截图。运行时使用隔离的 headless Chrome，会话文件写入当前 workspace 的 `.playwright/`，不会复用用户日常浏览器登录态。当前实现采用 Chrome channel；如果目标机器没有可用 Chrome，相关 `browser_*` 工具会启动失败，后续若要完全自包含浏览器，需要在发布包中额外捆绑 Playwright Chromium。
+
+2.2.8 起新增 Browser Agent Runtime 和内置 `browser-tools` Skill。它用于“根据操作手册代操作”“自主完成网页任务”“网页 QA”“生成操作手册”等场景。Bot 必须在能力页显式授权“浏览器 Agent 自动化”后，Agent 才能通过 `BROWSER_AGENT_TASK` 协议请求 browser-use 任务；默认策略要求 Owner 审批。发版前必须运行 `scripts/install-arm64-browser-use-runtime.sh` 生成 `runtime/browser-use/arm64/bin/python`、browser-use 0.13.4、mcp 1.26.0 和相关依赖；`npm run pack:prepare` 会强校验该 runtime，缺失或依赖不完整时直接失败。应用不会退回到用户本机随意安装的 Python 或 shell 命令；Chrome 浏览器是此能力唯一允许的外部用户前提。
+
+Browser Agent 支持 `isolated` 和 `user-chrome` 两种模式。`isolated` 不复用用户日常 Chrome 登录态，但会复用 QuarkfanTools 自己的受控 browser-use profile；同一 Bot、同一 Skill、同一 chat_id 和 sender_id 会得到稳定 Browser Agent session，登录态、cookie 和本地存储保存在当前 workspace 的 `.browser-agent-sessions/` 下，避免每轮重新扫码登录。涉及扫码登录、二维码、OAuth、SSO 或企业微信登录时，Runtime 会自动保活受控浏览器会话；返回二维码截图后，用户可以扫码，下一轮请求会优先重连该会话，重连失败时也会用同一 profile 重开。`user-chrome` 适合客户现场确实需要用户日常浏览器状态的场景，但执行前必须提醒用户不要操作电脑、鼠标、键盘或浏览器窗口。提交、付款、购买、删除、发布、发送消息、权限或密钥变更等敏感动作必须暂停并请求 Owner 确认。任务结果应返回截图、步骤摘要、产物目录和 session key；飞书用户无法看到本机浏览器时，也能通过截图了解执行状态。
 
 “能力”页会展示每个 MCP 的诊断状态：
 
@@ -416,7 +420,32 @@ npm run dev
 npm run pack:mac
 ```
 
+当前 2.x 对外测试包默认仍按未签名/未公证口径交付。打包机如果本机存在 Apple Development / Developer ID 证书，electron-builder 可能自动进入 codesign，并对内嵌 `runtime/browser-use/arm64/lib/python3.12/site-packages/` 中大量 `.py` / `.pyc` 文件逐个签名，期间终端可能数分钟无输出。若本轮目标不是正式签名公证包，应显式关闭证书自动发现：
+
+```bash
+CSC_IDENTITY_AUTO_DISCOVERY=false npm run pack:mac
+```
+
 打包脚本显式使用 `node_modules/electron/dist` 作为 electron-builder 的 `electronDist`，避免发布打包阶段重新访问 GitHub 下载 Electron 分发包。DMG 由本机 `hdiutil` 基于 electron-builder 产出的 `mac-arm64/QuarkfanTools.app` 生成，并在镜像内放入 `QuarkfanTools.app` 和指向 `/Applications` 的快捷方式，提供拖动安装布局，同时避免 DMG 阶段下载外部辅助工具。DMG 文件系统显式指定为无分区布局的 `HFS+`，避免新系统默认生成 APFS 或 GPT 分区镜像后在旧 macOS、部分传输工具或安全软件处理后提示“未能加载镜像”或“装载文件系统失败”。上述依赖只属于开发/打包环境，生成的安装包仍是自包含交付物。
+
+Browser Agent 是 2.2.8 起新增的打包敏感项。正式安装包必须内置 `runtime/browser-use/arm64/` 下的 standalone Python、browser-use、mcp 和依赖；除用户本机 Chrome 外，不得要求客户预装 Python、pip、uv、brew、Playwright 或 browser-use。打包机首次准备 Browser Agent runtime 时执行：
+
+```bash
+scripts/install-arm64-browser-use-runtime.sh
+```
+
+该脚本会下载 python-build-standalone 的 macOS arm64 Python 3.12.13，并安装 `browser-use==0.13.4`、`mcp==1.26.0` 和相关依赖到 `runtime/browser-use/arm64/`。下载包缓存默认位于 `/private/tmp/qft-browser-use-runtime-cache/`；如需换源，可设置 `QFT_BROWSER_USE_PYTHON_URL`；如需换缓存目录，可设置 `QFT_BROWSER_USE_CACHE_DIR`。`runtime/` 不提交 Git，因此另一台打包机必须重新执行该脚本或复制已验证 runtime。
+
+`npm run pack:prepare` 会执行 `scripts/prepare-arm64-browser-use.sh` 并强校验：
+
+```bash
+runtime/browser-use/arm64/bin/python --version
+runtime/browser-use/arm64/bin/python -c "import browser_use, mcp; from browser_use import ChatAnthropic, ChatOpenAI"
+```
+
+缺少 `bin/python`、缺少 `browser_use` / `mcp`，或依赖导入失败时，`pack:prepare` 会直接失败，不能继续发版。曾经遇到过两个容易重复踩坑的问题：Homebrew `python -m venv --copies` 生成的 Python 仍链接 `/opt/homebrew/.../Python.framework`，不可作为交付 runtime；browser-use import Agent/MCP 时会触发 macOS display detect，runner 需要在 import 前注入 display shim，并重定向 `BH_HOME`、`BROWSER_USE_CONFIG_DIR`、`XDG_CACHE_HOME` 到任务产物目录，避免写入用户 `~/.config`。
+
+Browser Agent runtime 的本机完整 PoC 口径为：使用 `runtime/browser-use/arm64/bin/python` 启动 `runtime/browser-use/arm64/qft-browser-use-runner.py`，通过本机已配置 MODEL PROVIDER 和本机 Chrome 打开 localhost 页面，完成一次点击、读取结果、保存截图的真实任务。2.2.8 已验证该口径可得到 `QFT_BROWSER_AGENT_POC_OK`，并保存 1280x800 PNG 截图；后续升级 browser-use、Python 或 runner 时，应重新执行同等 PoC。
 
 若客户侧仍然无法装载 DMG，应优先发同版本的 app ZIP 兜底安装包。生成方式为：
 
@@ -457,13 +486,16 @@ release/v2.2.0/
    - 远端授权门禁、授权地址、内部治理开关等客户不需要感知的发布控制，只写根 `CHANGELOG.md`、运维/安全文档和 `STATUS.md`；不要写入应用内面向用户的 `electron/release-notes.ts`。
 3. 确认用户可见变更、运行结构、配置、数据路径、发布方式已同步到相关文档。
 4. 运行 `npm test`。
-5. 运行 `npm run pack:mac`。
+5. 如 Browser Agent runtime 不存在或升级过 Python/browser-use，先运行 `scripts/install-arm64-browser-use-runtime.sh`，再确认 `runtime/browser-use/arm64/bin/python` 不依赖 Homebrew。
+6. 运行 `npm run pack:mac`。
    - `pack:prepare` 会执行 `scripts/prepare-arm64-ffmpeg.sh`。打包机需提前提供 arm64/universal `ffmpeg` 和 `ffprobe`，可通过 `QFT_FFMPEG_SOURCE_DIR=/path/to/bin`、`QFT_FFMPEG_ARCHIVE=/path/to/archive.zip` 或 `QFT_FFMPEG_ARCHIVE_URL=...` 指定；生成位置为 `runtime/ffmpeg/arm64/bin/`，该目录不提交 Git。
-6. 核对 app 版本号、主程序架构、内置 `lark-cli`、`wecom-cli`、Claude runtime 和 `ffmpeg/ffprobe` 架构。
-7. 执行 `hdiutil verify` 校验 DMG。
-8. 用 `hdiutil imageinfo` 确认 DMG 为 `partition-scheme: none`，分区为 `Apple_HFS` / `HFS+`，再挂载 DMG，确认包含 `QuarkfanTools.app` 和指向 `/Applications` 的快捷方式。
-9. 归档到 `release/vX.Y.Z/`，并按“最近两个 2.x 版本”规则清理旧归档。
-10. 在 `STATUS.md` 记录命令、结果、归档路径、保留目录和未签名/未公证状态。
+   - `pack:prepare` 也会执行 `scripts/prepare-arm64-browser-use.sh`。缺 `runtime/browser-use/arm64/bin/python` 或 browser-use/mcp 依赖不完整时会失败；不要绕过该失败继续打包。
+7. 核对 app 版本号、主程序架构、内置 `lark-cli`、`wecom-cli`、Claude runtime、`ffmpeg/ffprobe` 和 `runtime/browser-use/arm64/bin/python`。
+8. 执行 `hdiutil verify` 校验 DMG。
+9. 用 `hdiutil imageinfo` 确认 DMG 为 `partition-scheme: none`，分区为 `Apple_HFS` / `HFS+`，再挂载 DMG，确认包含 `QuarkfanTools.app` 和指向 `/Applications` 的快捷方式。
+10. 挂载 DMG 后检查包内 `QuarkfanTools.app/Contents/Resources/runtime/browser-use/arm64/bin/python` 存在并可执行；如本轮改动涉及 Browser Agent，补跑包内 runtime 或本地 runtime 的浏览器 PoC。
+11. 归档到 `release/vX.Y.Z/`，并按“最近两个 2.x 版本”规则清理旧归档。
+12. 在 `STATUS.md` 记录命令、结果、归档路径、保留目录和未签名/未公证状态。
 
 当前没有配置代码签名和 Apple 公证，安装时可能出现系统安全提示。
 

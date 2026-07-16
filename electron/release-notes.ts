@@ -2,6 +2,29 @@ import type { AppInfo } from "./types.js";
 
 const releases: AppInfo["releases"] = [
   {
+    version: "2.2.9",
+    date: "2026-07-17",
+    highlights: [
+      "Browser Agent 支持受控 browser-use 会话复用，同一客户/同一系统的后续请求会复用登录态；扫码、OAuth、SSO、企业微信登录等场景会返回二维码截图后保活会话，便于扫码后继续操作。",
+      "修复受控浏览器 profile 被复制到临时目录导致无法复用的问题；若上轮浏览器会话不可连但仍占用 profile，会先温和关闭旧进程再用同一 profile 重开。",
+      "修复 Browser Agent / 能力审批向 Owner 发送飞书交互卡片时可能被飞书返回 field validation failed 的问题，并在发送前校验 Owner open_id 必须是 ou_...。",
+      "新增内置 nmpa-cosmetics-search Skill，可从国家药监局化妆品数据查询入口检索备案/注册信息，重点整理产品标签样稿并生成产品介绍。"
+    ]
+  },
+  {
+    version: "2.2.8",
+    date: "2026-07-15",
+    highlights: [
+      "新增 Browser Agent Runtime 抽象：Skill 或客户请求需要自主操作浏览器时，可通过受控 browser-use 任务协议交给 Runtime 处理。",
+      "新增内置 browser-tools Skill，用于根据操作手册代操作、网页流程 QA、数据提取、生成操作手册等浏览器任务场景。",
+      "能力页新增“浏览器 Agent 自动化”，默认不授权给任何 Bot；授权后默认要求 Owner 审批，避免浏览器自动操作被普通请求直接触发。",
+      "支持区分隔离浏览器和用户 Chrome 模式；使用用户 Chrome 前会提醒执行期间不要操作电脑、鼠标、键盘或浏览器窗口。",
+      "提交、付款、购买、删除、发布、发送消息、权限或密钥变更等敏感动作会暂停并请求 Owner 确认。",
+      "浏览器任务标准结果包含截图、步骤和产物目录；飞书请求无法看到本机浏览器时，也能通过截图和摘要了解执行状态。",
+      "MODEL PROVIDER 新增接口兼容模式，可标记 Anthropic-compatible 或 OpenAI-compatible；browser-use 优先选择 OpenAI-compatible Provider，也可回退到 Anthropic-compatible。"
+    ]
+  },
+  {
     version: "2.2.7",
     date: "2026-07-15",
     highlights: [
