@@ -1,9 +1,11 @@
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { defaultBrowserWorkflowGovernance } from "./default-mcp.js";
 import { discoverSkills } from "./skills.js";
 import type { AppConfig, SkillReviewFinding, SkillReviewResult, SkillReviewRule, SkillSummary } from "./types.js";
 
 const PROFESSIONAL_QA_RULE_ID = "professional-qa-source-attribution";
+const BROWSER_AGENT_RULE_ID = "browser-agent-skill-contract";
 
 const SOURCE_ATTRIBUTION_SECTION = [
   "## 专业知识问答来源标注",
@@ -41,7 +43,7 @@ export async function reviewSkillWithRules(config: AppConfig, skillName: string)
   } catch (error) {
     raw = `MODEL_REVIEW_UNAVAILABLE: ${error instanceof Error ? error.message : String(error)}`;
   }
-  const findings = mergeFindings(modelResult?.findings ?? [], deterministicFindings(skill, content, files, rules));
+  const findings = mergeFindings(modelResult?.findings ?? [], await deterministicFindings(config, skill, content, files, rules));
   const status = findings.some((finding) => finding.status === "failed")
     ? "failed"
     : findings.some((finding) => finding.status === "needs-review") ? "needs-review" : "passed";
@@ -91,8 +93,13 @@ export function buildSkillReviewPrompt(skill: SkillSummary, skillMd: string, fil
   ].join("\n");
 }
 
-function deterministicFindings(skill: SkillSummary, content: string, files: string[], rules: SkillReviewRule[]): SkillReviewFinding[] {
+async function deterministicFindings(config: AppConfig, skill: SkillSummary, content: string, files: string[], rules: SkillReviewRule[]): Promise<SkillReviewFinding[]> {
+  const root = path.dirname(skill.path);
+  const browserWorkflow = await readBrowserWorkflow(root);
   return rules.map((rule) => {
+    if (rule.id === BROWSER_AGENT_RULE_ID) {
+      return browserAgentSkillFinding(config, skill, content, files, browserWorkflow, rule);
+    }
     if (rule.id !== PROFESSIONAL_QA_RULE_ID) {
       return {
         ruleId: rule.id,
@@ -130,6 +137,52 @@ function deterministicFindings(skill: SkillSummary, content: string, files: stri
       autoFixAvailable: true
     };
   });
+}
+
+function browserAgentSkillFinding(
+  config: AppConfig,
+  skill: SkillSummary,
+  content: string,
+  files: string[],
+  browserWorkflow: Record<string, unknown> | null,
+  rule: SkillReviewRule
+): SkillReviewFinding {
+  const likelyBrowserSkill = isLikelyBrowserAgentSkill(skill, content, files, browserWorkflow);
+  if (!likelyBrowserSkill) {
+    return {
+      ruleId: rule.id,
+      ruleTitle: rule.title,
+      status: "passed",
+      message: "未识别为浏览器自动化 Skill；默认规则不强制修改。",
+      autoFixAvailable: false
+    };
+  }
+  const missing: string[] = [];
+  if (!files.includes("browser-workflow.json")) missing.push("缺少 browser-workflow.json 结构化契约文件");
+  if (!/BROWSER_AGENT_TASK/.test(content)) missing.push("SKILL.md 未声明只能通过 BROWSER_AGENT_TASK 请求 Runtime");
+  if (!/browserMode["\s:：]+isolated|默认.*isolated|isolated.*默认/i.test(content)) missing.push("未明确默认 browserMode 必须是 isolated");
+  if (!/sessionKey|会话键|稳定会话/.test(content)) missing.push("未声明稳定 sessionKey / 会话键");
+  if (!/扫码|二维码|OAuth|SSO|人工认证|登录/.test(content) || !/继续|续跑|复用/.test(content)) missing.push("未声明人工认证两阶段和扫码后继续目标");
+  if (!/Owner|审批|确认/.test(content) || !/敏感|提交|保存|删除|修改|导出|权限|等级/.test(content)) missing.push("未声明敏感动作 Owner 确认");
+  if (!/终止条件|最多|最大步骤|maxSteps|重试|停止|不要.*循环|连续/.test(content)) missing.push("未声明最大步骤、重试和终止条件");
+  if (!/不要.*(路径|产物目录|截图路径|视频路径|本机文件|绝对路径)|不得.*(路径|产物目录|截图路径|视频路径|本机文件|绝对路径)/.test(content)) missing.push("未声明客户侧回复不得暴露本机路径或产物目录");
+  missing.push(...browserWorkflowMissing(browserWorkflow, config.runtime.browserWorkflowGovernance ?? defaultBrowserWorkflowGovernance()));
+  if (missing.length === 0) {
+    return {
+      ruleId: rule.id,
+      ruleTitle: rule.title,
+      status: "passed",
+      message: "已符合浏览器自动化 Skill 结构规范。",
+      autoFixAvailable: false
+    };
+  }
+  return {
+    ruleId: rule.id,
+    ruleTitle: rule.title,
+    status: "failed",
+    message: `浏览器自动化 Skill 缺少结构要求：${missing.join("；")}。`,
+    autoFixAvailable: false
+  };
 }
 
 function mergeFindings(modelFindings: SkillReviewFinding[], localFindings: SkillReviewFinding[]): SkillReviewFinding[] {
@@ -206,6 +259,52 @@ function reviewSummary(status: SkillReviewResult["status"]): string {
 function isLikelyProfessionalQaSkill(skill: SkillSummary, content: string, files: string[]): boolean {
   const text = `${skill.name} ${skill.description} ${content} ${files.join(" ")}`.toLowerCase();
   return /专业|医学|医疗|皮肤|药|法律|财务|税务|健康|诊断|治疗|问答|knowledge\//i.test(text);
+}
+
+function isLikelyBrowserAgentSkill(skill: SkillSummary, content: string, files: string[], browserWorkflow: Record<string, unknown> | null): boolean {
+  const text = `${skill.name} ${skill.description} ${content} ${files.join(" ")}`.toLowerCase();
+  return Boolean(browserWorkflow)
+    || /browser_agent_task|browser-use|浏览器 agent|浏览器自动化|网页后台|客户系统|政务查询|\boms\b|后台|扫码登录|browser-workflow\.json/i.test(text);
+}
+
+async function readBrowserWorkflow(root: string): Promise<Record<string, unknown> | null> {
+  try {
+    const parsed = JSON.parse(await readFile(path.join(root, "browser-workflow.json"), "utf8")) as unknown;
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as Record<string, unknown> : null;
+  } catch {
+    return null;
+  }
+}
+
+function browserWorkflowMissing(workflow: Record<string, unknown> | null, governance = defaultBrowserWorkflowGovernance()): string[] {
+  if (!workflow) return [];
+  const missing: string[] = [];
+  const hasString = (key: string): boolean => typeof workflow[key] === "string" && String(workflow[key]).trim().length > 0;
+  const hasArray = (key: string): boolean => Array.isArray(workflow[key]) && (workflow[key] as unknown[]).length > 0;
+  const authentication = workflow.authentication && typeof workflow.authentication === "object" && !Array.isArray(workflow.authentication)
+    ? workflow.authentication as Record<string, unknown>
+    : {};
+  const output = workflow.output && typeof workflow.output === "object" && !Array.isArray(workflow.output)
+    ? workflow.output as Record<string, unknown>
+    : {};
+  if (!hasString("id")) missing.push("browser-workflow.json 缺少 id");
+  if (!hasArray("triggers")) missing.push("browser-workflow.json 缺少 triggers");
+  if (!hasString("startUrl")) missing.push("browser-workflow.json 缺少 startUrl");
+  if (!hasString("postLoginUrl")) missing.push("browser-workflow.json 缺少 postLoginUrl");
+  if (workflow.defaultBrowserMode !== "isolated") missing.push("browser-workflow.json defaultBrowserMode 必须为 isolated");
+  if (workflow.runtimeOnly !== governance.defaultRuntimeOnly) missing.push(`browser-workflow.json runtimeOnly 必须为 ${String(governance.defaultRuntimeOnly)}，浏览器业务流程应由 Browser Agent Runtime 承接`);
+  const forbiddenTools = Array.isArray(workflow.forbiddenTools) ? workflow.forbiddenTools.map(String) : [];
+  for (const tool of governance.defaultForbiddenTools) {
+    if (!forbiddenTools.includes(tool)) missing.push(`browser-workflow.json forbiddenTools 必须包含 ${tool}`);
+  }
+  if (workflow.confirmationMode !== governance.defaultConfirmationMode) missing.push(`browser-workflow.json confirmationMode 必须为 ${governance.defaultConfirmationMode}`);
+  if (!hasString("sessionKey")) missing.push("browser-workflow.json 缺少 sessionKey");
+  if (!Array.isArray(authentication.signals) || authentication.signals.length === 0) missing.push("browser-workflow.json 缺少 authentication.signals");
+  if (!Array.isArray(authentication.continuePhrases) || authentication.continuePhrases.length === 0) missing.push("browser-workflow.json 缺少 authentication.continuePhrases");
+  if (!hasArray("sensitiveActions")) missing.push("browser-workflow.json 缺少 sensitiveActions");
+  if (!hasArray("stopConditions")) missing.push("browser-workflow.json 缺少 stopConditions");
+  if (output.hideLocalPaths !== true) missing.push("browser-workflow.json output.hideLocalPaths 必须为 true");
+  return missing;
 }
 
 function hasSourceAttributionInstruction(content: string): boolean {

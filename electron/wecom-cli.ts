@@ -526,6 +526,10 @@ export async function sendWeComTextToChat(bot: BotConfig, chatId: string, text: 
   await runWeComMethod(bot, "msg", "send_message", { chat_id: chatId, content: text });
 }
 
+export async function sendWeComTextToUser(bot: BotConfig, userId: string, text: string, idempotencyKey?: string): Promise<void> {
+  await runWeComMethod(bot, "msg", "send_message", { user_id: userId, msg_type: "text", content: text, idempotency_key: idempotencyKey });
+}
+
 export async function sendWeComCardToUser(bot: BotConfig, userId: string, card: unknown, idempotencyKey: string): Promise<void> {
   await runWeComMethod(bot, "msg", "send_message", { user_id: userId, msg_type: "text", content: JSON.stringify(card), idempotency_key: idempotencyKey });
 }

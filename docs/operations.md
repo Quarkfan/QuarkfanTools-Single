@@ -42,7 +42,7 @@ Skill 市场使用应用内置纯 JavaScript Git 客户端，只支持 HTTPS。�
 
 导入本地 Skill 时，如果目标目录或 `SKILL.md` frontmatter `name` 与已有本地 Skill 冲突，应用会弹出冲突处理选择：“以新的为准”覆盖现有受管目录，“以旧的为准”保留现有版本，“自己编辑”会打开新旧 `SKILL.md`，用户手动调整后可重新导入。
 
-Skill 市场顶部提供“Skill 规则校验”区域。规则以自然语言保存，用户可勾选生效规则；导入本地 Skill 后会自动用启用规则调用 Runtime 模型评审 session，列表中的“规则校验”也可手动触发。评审会返回通过、失败或需人工确认状态；本地导入 Skill 如果命中可自动修复的问题，列表会出现“一键修改”，当前默认修复会向 `SKILL.md` 追加专业知识问答来源标注指令。内置或 Git 市场 Skill 不能直接一键修改，需要先复制为本地 Skill。
+Skill 市场顶部提供“Skill 规则校验”区域。规则以自然语言保存，用户可勾选生效规则；导入本地 Skill 后会自动用启用规则调用 Runtime 模型评审 session，列表中的“规则校验”也可手动触发。评审会返回通过、失败或需人工确认状态；本地导入 Skill 如果命中可自动修复的问题，列表会出现“一键修改”。当前默认规则包含专业知识问答来源标注，以及浏览器自动化 Skill 结构规范。前者可向 `SKILL.md` 追加内部/外部知识来源标注指令；后者要求浏览器类 Skill 使用 `browser-workflow.json` 描述触发边界、默认模式、稳定 session key、认证续跑、敏感动作确认、终止条件和客户侧路径脱敏。内置或 Git 市场 Skill 不能直接一键修改，需要先复制为本地 Skill。
 
 导入或同步后，需要进入机器人配置明确授权 Skills。新增 Skill 不会自动进入任何机器人的权限范围；Skill 较多时可搜索名称或描述，并对当前筛选结果批量授权或取消。技能市场页可按来源或“未授权给任何 Bot”筛选，并展示授权概览。
 
@@ -162,11 +162,25 @@ Bot 编辑弹窗中的任务区以列表展示任务摘要和操作；列表中�
 
 配置完成后，还需要在 Bot 编辑弹窗中勾选“允许访问的 MCP”，并通过同一行的策略下拉决定是否开放给 Agent、命令和定时任务。只有被授权、已启用且传输类型为 `stdio` 的 MCP 才会进入该 Bot 的 Claude Agent SDK 上下文；当前只有 `stdio` MCP 可以作为命令映射或定时任务 capability 的直接目标。HTTP / SSE 现在只用于提前保存服务地址和治理诊断，不会注入运行时。
 
-应用还内置一个默认 Playwright MCP，不在配置页展示，也不需要单独授权。它让 Agent 默认拥有网页访问和验证能力，包括打开页面、点击、填写表单、读取页面结构、查看网络请求和截图。运行时使用隔离的 headless Chrome，会话文件写入当前 workspace 的 `.playwright/`，不会复用用户日常浏览器登录态。当前实现采用 Chrome channel；如果目标机器没有可用 Chrome，相关 `browser_*` 工具会启动失败，后续若要完全自包含浏览器，需要在发布包中额外捆绑 Playwright Chromium。
+应用还内置一个默认 Playwright MCP，不在配置页展示，也不需要单独授权。它让 Agent 默认拥有网页访问和验证能力，包括打开页面、点击、填写表单、读取页面结构、查看网络请求和截图。运行时固定使用系统 Chrome channel 的 headless 隔离会话，文件写入当前 workspace 的 `.playwright/`，不会复用用户日常浏览器 profile 或登录态，也不会拉起可见 Chrome 窗口。正式安装包不再内嵌 Playwright Chromium / Chrome for Testing；Chrome 是客户机器的默认前置要求。
 
 2.2.8 起新增 Browser Agent Runtime 和内置 `browser-tools` Skill。它用于“根据操作手册代操作”“自主完成网页任务”“网页 QA”“生成操作手册”等场景。Bot 必须在能力页显式授权“浏览器 Agent 自动化”后，Agent 才能通过 `BROWSER_AGENT_TASK` 协议请求 browser-use 任务；默认策略要求 Owner 审批。发版前必须运行 `scripts/install-arm64-browser-use-runtime.sh` 生成 `runtime/browser-use/arm64/bin/python`、browser-use 0.13.4、mcp 1.26.0 和相关依赖；`npm run pack:prepare` 会强校验该 runtime，缺失或依赖不完整时直接失败。应用不会退回到用户本机随意安装的 Python 或 shell 命令；Chrome 浏览器是此能力唯一允许的外部用户前提。
 
-Browser Agent 支持 `isolated` 和 `user-chrome` 两种模式。`isolated` 不复用用户日常 Chrome 登录态，但会复用 QuarkfanTools 自己的受控 browser-use profile；同一 Bot、同一 Skill、同一 chat_id 和 sender_id 会得到稳定 Browser Agent session，登录态、cookie 和本地存储保存在当前 workspace 的 `.browser-agent-sessions/` 下，避免每轮重新扫码登录。涉及扫码登录、二维码、OAuth、SSO 或企业微信登录时，Runtime 会自动保活受控浏览器会话；返回二维码截图后，用户可以扫码，下一轮请求会优先重连该会话，重连失败时也会用同一 profile 重开。`user-chrome` 适合客户现场确实需要用户日常浏览器状态的场景，但执行前必须提醒用户不要操作电脑、鼠标、键盘或浏览器窗口。提交、付款、购买、删除、发布、发送消息、权限或密钥变更等敏感动作必须暂停并请求 Owner 确认。任务结果应返回截图、步骤摘要、产物目录和 session key；飞书用户无法看到本机浏览器时，也能通过截图了解执行状态。
+2.2.13 起浏览器 Skill 扩展治理进入系统设置和完整配置。`runtime.browserWorkflowGovernance` 控制默认 `runtimeOnly`、默认禁用工具、默认审批模式、通用后台触发词、网页操作意图词、人工认证触发词和敏感动作触发词；支持人员可以在应用“配置 > 系统设置 > 浏览器 Skill 扩展治理”中维护，也可以通过完整配置导出/导入迁移。具体客户系统仍必须在自己的 Skill 目录中提供 `browser-workflow.json`，声明 `triggers`、`excludeTriggers`、入口、登录后页面、认证、敏感动作和终止条件。不要为新增客户后台继续修改 `electron/claude.ts`、`electron/runtime.ts` 或 runner；除非是跨 Skill 通用能力，否则应落在 Skill 目录或全局治理配置中。
+
+Browser Agent 支持 `isolated`、`managed-browser` 和 `user-chrome` 三种模式。`isolated` 是默认推荐路径：使用用户本机 Google Chrome 的 headless 模式和 QuarkfanTools 自己的受控 browser-use profile，不复用用户日常 Chrome 登录态，也不拉起可见 Chrome 窗口；同一 Bot、同一 Skill、同一 chat_id 和 sender_id 会得到稳定 Browser Agent session，登录态、cookie 和本地存储保存在当前 workspace 的 `.browser-agent-sessions/` 下，避免每轮重新扫码登录。Runtime 会在 Agent 只输出 `BROWSER_AGENT_TASK` 时自动补入当前飞书 `chat_id`、发送者和消息 ID，因此普通继续对话不要求模型手工记住 requester；只有 Skill 明确提供 `sessionKey` 时才覆盖默认会话键。涉及扫码登录、二维码、OAuth、SSO 或企业微信登录时，Runtime 会自动保活受控浏览器会话，并把该任务纳入 Owner 审批窗口；返回二维码截图后，用户可以扫码，下一轮请求会优先重连该会话，重连失败时也会用同一 profile 重开。保活会话的 `keepAliveExpiresAt` 与 Owner 授权窗口一致，到期前 Runtime 会私聊 Owner 请求续期；通过后继续保活一个周期，拒绝或到期未续期则关闭对应浏览器进程并写回 session 元数据。
+
+2.2.14 起敏感动作审批分为“任务启动/可见浏览器授权”和“最终提交前确认”两层。前者允许 Browser Agent 开始访问和准备页面；后者在提交、保存、确认、会员等级变更、权限变更、导出敏感数据等最终动作前触发。若 Browser Agent 返回 `approval` 字段、`approval` 截图，或摘要里出现“等待 Owner 确认 / 暂停审批 / 确认后点击提交”等信号，Runtime 会先发送操作过程视频，再给 Owner 私聊交互卡片。Owner 通过后会复用当前 `session.key` 和暂停页面 URL 生成 `approvalContinuation` 续跑任务，只核对并执行一次确认/提交；拒绝时不会继续提交。排障时如果用户说“已经到了确认页面但没有卡片”，优先检查结果 `summary` 是否包含等待 Owner 的暂停描述、运行日志中是否出现“已向 Owner 发送 Browser Agent 敏感动作确认请求”，以及 `owner-escalations.json` 是否产生待处理记录。
+
+`managed-browser` 使用用户本机 Google Chrome 的可见窗口，但仍然使用 QuarkfanTools 独立 profile，不读取用户日常 Chrome 数据。它只能在用户明确要求拉起可见浏览器、内置浏览器或托管浏览器时使用；用户没有明确要求时，哪怕 Skill 或模型输出 `managed-browser`，Runtime 也会强制降级为 `isolated`，不会向 Owner 请求打开窗口。国家药监局化妆品备案查询 Skill 默认也必须使用 `isolated`；只有用户明确要求可见浏览器时才允许改用 `managed-browser`。只有客户明确要求复用自己的浏览器登录态或“打开我的 Chrome”时，才使用 `user-chrome`。
+
+isolated 和 managed-browser 多轮状态排查重点看结果里的 `session.key`、`session.profileDir`、`session.actualUserDataDir` 和 `session.cdpUrl`。正常持久会话中，`actualUserDataDir` 应该指向 `.browser-agent-sessions/<session-key>/profile`；如果出现 `/var/folders/.../browser-use-user-data-dir-*` 或其他临时目录，说明 browser-use 把托管 profile 当成 Chrome profile 复制走了，登录态不会稳定写回下一轮。当前 runner 已对 `.browser-agent-sessions/` profile 做保护，保留 `user-chrome` 模式的临时复制行为，但托管持久 profile 不再被复制。
+
+如果用户反馈“任务已经结束或没有继续执行，但运行台仍显示 1 个运行中任务”，优先检查运行日志中最后一次 `lark-cli im +messages-reply`、Owner 审批反馈、结果转发或移除处理中表情是否超时。运行台的 `activeTasks` 来自 Runtime 的并发槽，只有 `handleMessage` 完整返回后才释放；因此最终回复或清理动作若挂住，会表现为业务任务已结束但任务槽未释放。飞书回复已统一走 30 秒超时封装，超时后会写入错误日志并释放任务槽；旧版本现场可通过重启应用临时清掉内存中的卡住槽位。
+
+`user-chrome` 只适合客户现场明确需要用户日常浏览器状态的场景，例如用户明确要求“拉起 Chrome”“打开我的 Chrome”“用本机浏览器/已有浏览器状态”。该模式执行前必须提醒用户不要操作电脑、鼠标、键盘或浏览器窗口。runner 会找到系统 Google Chrome，读取用户 Chrome profile 列表，优先选择 `Default` profile，并由 browser-use 把 profile 复制到临时目录后拉起可见 Chrome；这样不会直接修改用户原始 Chrome profile，也能尽量继承用户浏览器里的登录态。结果会记录 `browserMode`、Chrome profile、实际 user data dir 和 Chrome 可执行路径，便于本地排障确认没有误走 headless/isolated，但这些本机路径不得出现在客户侧回复中。提交、付款、购买、删除、发布、发送消息、权限或密钥变更等敏感动作必须暂停并请求 Owner 确认。用户未明确指定其他语言时，Browser Agent 默认要求中文界面和中文结果；目标站点支持多语言时优先选择或保持简体中文。客户侧任务结果应优先发送操作过程 MP4 和步骤摘要；飞书用户无法看到本机浏览器时，通过视频了解执行状态。
+
+系统设置里的“浏览器 Agent 授权周期（分钟）”用于控制 Owner 通过后的同类任务免审批窗口和保活续期周期，默认 30 分钟，范围 1-1440 分钟。扫码登录等保活场景到期前会按该周期向 Owner 请求续期；通过后继续保活同样时长，拒绝或到期未续期则关闭对应浏览器会话。
 
 “能力”页会展示每个 MCP 的诊断状态：
 
@@ -323,6 +337,7 @@ Codex App 走 Clash，本机网络恢复后应撤回这些环境变量并重启 
 - 模型侧配额不足会出现 `429`；Agent 工具调用跑满会出现 `Reached maximum number of turns`，两者都不是飞书事件投递延迟。
 - 如果复杂 Skill 或飞书资料检索触发 turns 上限，可在配置页调高“单次 Agent 最大步数”。默认值为 60，允许范围为 10-100。
 - 检查机器人事件订阅、权限和监听连接是否稳定。
+- macOS 锁屏、睡眠或网络切换可能让飞书 WebSocket 长连接断开。Bot 运行期间应用会启用 `prevent-app-suspension` 降低 App Nap 影响，并在系统 resume / unlock-screen 后主动重建运行中 Bot 的事件订阅。排查时查看运行台是否出现“正在恢复机器人事件订阅”“机器人事件订阅已重新连接”等日志；如机器实际进入深度睡眠，睡眠期间的消息仍需用“补处理历史 Beta”从已记录游标后补拉。
 - lark-cli 配置或密钥链状态丢失时，应用会自动重新初始化并执行官方 `keychain-downgrade`，让 Claude sandbox 内的 lark-cli 可读取凭据；若仍失败，检查运行台中的具体错误，不应让普通聊天用户在终端执行初始化命令。
 
 ### 日志出现 reaction not found handler
@@ -382,10 +397,10 @@ Codex App 走 Clash，本机网络恢复后应撤回这些环境变量并重启 
 
 ### 默认 Playwright 工具不可用
 
-- 运行台若显示 `browser_*` 工具启动失败，先确认当前机器存在可用 Chrome；当前默认 Playwright MCP 使用 `--browser chrome`。
+- 运行台若显示 `browser_*` 工具启动失败，先确认客户机器已安装 Google Chrome，并能从 `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome` 或用户 Applications 目录启动。
 - 默认 Playwright MCP 不使用用户 Chrome profile，所以需要登录态的网站不会自动继承用户浏览器中的登录状态。
 - 截图、下载和其他产物会写入当前会话 workspace 的 `.playwright/`，可通过存储管理随会话清理。
-- 打包前如要改成完全自包含浏览器，需要先准备并核对 Playwright Chromium 的包内路径、安装包体积和 Apple Silicon 运行结果。
+- 如需排查 headless 能力，优先用本地 HTTP 页面验证 MCP `browser_navigate`、`browser_evaluate` 和 `browser_take_screenshot`，不要只看 `tools/list`。
 
 ### 延后下载任务
 
@@ -428,7 +443,7 @@ CSC_IDENTITY_AUTO_DISCOVERY=false npm run pack:mac
 
 打包脚本显式使用 `node_modules/electron/dist` 作为 electron-builder 的 `electronDist`，避免发布打包阶段重新访问 GitHub 下载 Electron 分发包。DMG 由本机 `hdiutil` 基于 electron-builder 产出的 `mac-arm64/QuarkfanTools.app` 生成，并在镜像内放入 `QuarkfanTools.app` 和指向 `/Applications` 的快捷方式，提供拖动安装布局，同时避免 DMG 阶段下载外部辅助工具。DMG 文件系统显式指定为无分区布局的 `HFS+`，避免新系统默认生成 APFS 或 GPT 分区镜像后在旧 macOS、部分传输工具或安全软件处理后提示“未能加载镜像”或“装载文件系统失败”。上述依赖只属于开发/打包环境，生成的安装包仍是自包含交付物。
 
-Browser Agent 是 2.2.8 起新增的打包敏感项。正式安装包必须内置 `runtime/browser-use/arm64/` 下的 standalone Python、browser-use、mcp 和依赖；除用户本机 Chrome 外，不得要求客户预装 Python、pip、uv、brew、Playwright 或 browser-use。打包机首次准备 Browser Agent runtime 时执行：
+Browser Agent 是 2.2.8 起新增的打包敏感项。正式安装包必须内置 `runtime/browser-use/arm64/` 下的 standalone Python、browser-use、mcp 和依赖；不再内置 `runtime/playwright/arm64/`、Playwright Chromium、Chrome for Testing 或 headless shell。Chrome 是客户机器和打包机的默认前置要求；除 Chrome 外，不得要求客户预装 Python、pip、uv、brew、Playwright 或 browser-use。打包机首次准备 Browser Agent runtime 时执行：
 
 ```bash
 scripts/install-arm64-browser-use-runtime.sh
@@ -436,16 +451,17 @@ scripts/install-arm64-browser-use-runtime.sh
 
 该脚本会下载 python-build-standalone 的 macOS arm64 Python 3.12.13，并安装 `browser-use==0.13.4`、`mcp==1.26.0` 和相关依赖到 `runtime/browser-use/arm64/`。下载包缓存默认位于 `/private/tmp/qft-browser-use-runtime-cache/`；如需换源，可设置 `QFT_BROWSER_USE_PYTHON_URL`；如需换缓存目录，可设置 `QFT_BROWSER_USE_CACHE_DIR`。`runtime/` 不提交 Git，因此另一台打包机必须重新执行该脚本或复制已验证 runtime。
 
-`npm run pack:prepare` 会执行 `scripts/prepare-arm64-browser-use.sh` 并强校验：
+`npm run pack:mac` 会先执行 `scripts/clean-release.sh` 清空 `release/`，避免旧 DMG/ZIP 误发；随后 `pack:prepare` 会执行 `scripts/prepare-arm64-playwright.sh` 和 `scripts/prepare-arm64-browser-use.sh` 并强校验：
 
 ```bash
 runtime/browser-use/arm64/bin/python --version
 runtime/browser-use/arm64/bin/python -c "import browser_use, mcp; from browser_use import ChatAnthropic, ChatOpenAI"
+/Applications/Google\ Chrome.app/Contents/MacOS/Google\ Chrome --version
 ```
 
-缺少 `bin/python`、缺少 `browser_use` / `mcp`，或依赖导入失败时，`pack:prepare` 会直接失败，不能继续发版。曾经遇到过两个容易重复踩坑的问题：Homebrew `python -m venv --copies` 生成的 Python 仍链接 `/opt/homebrew/.../Python.framework`，不可作为交付 runtime；browser-use import Agent/MCP 时会触发 macOS display detect，runner 需要在 import 前注入 display shim，并重定向 `BH_HOME`、`BROWSER_USE_CONFIG_DIR`、`XDG_CACHE_HOME` 到任务产物目录，避免写入用户 `~/.config`。
+缺少 `bin/python`、缺少 `browser_use` / `mcp`、缺少 Google Chrome，或依赖导入失败时，`pack:prepare` 会直接失败，不能继续发版。曾经遇到过三个容易重复踩坑的问题：Homebrew `python -m venv --copies` 生成的 Python 仍链接 `/opt/homebrew/.../Python.framework`，不可作为交付 runtime；browser-use import Agent/MCP 时会触发 macOS display detect，runner 需要在 import 前注入 display shim，并重定向 `BH_HOME`、`BROWSER_USE_CONFIG_DIR`、`XDG_CACHE_HOME` 到任务产物目录，避免写入用户 `~/.config`；browser-use 会在判断到 Chrome profile 时把 `user_data_dir` 复制到 `browser-use-user-data-dir-*` 临时目录，QuarkfanTools 的 isolated / managed-browser 持久 profile 必须绕过该复制，否则扫码登录态只存在于临时目录，下一轮继续任务会重新登录。
 
-Browser Agent runtime 的本机完整 PoC 口径为：使用 `runtime/browser-use/arm64/bin/python` 启动 `runtime/browser-use/arm64/qft-browser-use-runner.py`，通过本机已配置 MODEL PROVIDER 和本机 Chrome 打开 localhost 页面，完成一次点击、读取结果、保存截图的真实任务。2.2.8 已验证该口径可得到 `QFT_BROWSER_AGENT_POC_OK`，并保存 1280x800 PNG 截图；后续升级 browser-use、Python 或 runner 时，应重新执行同等 PoC。
+Browser Agent runtime 的本机完整 PoC 口径为：使用 `runtime/browser-use/arm64/bin/python` 启动 `runtime/browser-use/arm64/qft-browser-use-runner.py`，通过本机已配置 MODEL PROVIDER 和本机 Chrome 打开 localhost 页面，完成一次点击、读取结果、保存截图的真实任务。2.2.8 已验证该口径可得到 `QFT_BROWSER_AGENT_POC_OK`，并保存 1280x800 PNG 截图；后续升级 browser-use、Python 或 runner 时，应重新执行同等 PoC。涉及扫码或登录态复用的 PoC 还应连续执行两轮：第一轮登录并保活，第二轮使用同一 `session.key` 继续，确认无需重新登录，且 `session.actualUserDataDir` 仍位于 `.browser-agent-sessions/<session-key>/profile`。
 
 若客户侧仍然无法装载 DMG，应优先发同版本的 app ZIP 兜底安装包。生成方式为：
 
@@ -477,7 +493,7 @@ release/v2.2.0/
 
 `release/v2.2.0/` 根目录保留 DMG、ZIP、`zip.blockmap` 和 `latest-mac.yml` 等发布文件；打包生成的中间 `.app` 放入 `release/v2.2.0/build-arm64/`，不作为面向客户的安装包。
 
-2.x 本地发布归档默认只保留最近两个版本目录。完成新版本打包、DMG 校验、挂载检查和归档后，应清理更早的 `release/v2.*` 目录；当前保留 `release/v2.1.7/` 和 `release/v2.2.0/`。`release/arm64/` 是 electron-builder 的临时输出目录，完成归档后也只保留最近两个 2.x 版本相关的 DMG、ZIP、blockmap 和 `latest-mac.yml`，避免旧包误发给客户。历史恢复包或 1.x 封板包如需保留，应单独说明用途，不纳入 2.x 最近两个版本规则。
+2.x 本地发布归档默认只保留当前要交付的一个 release 版本。`npm run pack:mac` 会在构建前清空 `release/`，避免旧包误发给客户；如需保留历史恢复包或 1.x 封板包，应移动到单独说明用途的位置，不纳入当前 release 目录。
 
 发布检查：
 
@@ -494,6 +510,7 @@ release/v2.2.0/
 8. 执行 `hdiutil verify` 校验 DMG。
 9. 用 `hdiutil imageinfo` 确认 DMG 为 `partition-scheme: none`，分区为 `Apple_HFS` / `HFS+`，再挂载 DMG，确认包含 `QuarkfanTools.app` 和指向 `/Applications` 的快捷方式。
 10. 挂载 DMG 后检查包内 `QuarkfanTools.app/Contents/Resources/runtime/browser-use/arm64/bin/python` 存在并可执行；如本轮改动涉及 Browser Agent，补跑包内 runtime 或本地 runtime 的浏览器 PoC。
+11. 如本轮改动涉及浏览器 Skill 扩展治理，确认 `config/default.json` 包含 `runtime.browserWorkflowGovernance`，应用内“系统设置”能显示并保存该配置，内置 Skill 的 `browser-workflow.json` 能随包进入 `Resources/builtin-skills/`。
 11. 归档到 `release/vX.Y.Z/`，并按“最近两个 2.x 版本”规则清理旧归档。
 12. 在 `STATUS.md` 记录命令、结果、归档路径、保留目录和未签名/未公证状态。
 

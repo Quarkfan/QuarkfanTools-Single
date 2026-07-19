@@ -138,6 +138,17 @@ function mcpProbeSummaryValue(line: string): McpServerProbeSummary | null {
 }
 
 async function probeMcpServer(server: McpServerConfig, command: string): Promise<NonNullable<McpServerDiagnostic["protocol"]>> {
+  const framed = await probeMcpServerWithMode(server, command, "framed");
+  if (framed.status === "ok") return framed;
+  if (/超时|Content-Length|无法解析/.test(framed.error ?? "")) {
+    const newline = await probeMcpServerWithMode(server, command, "newline");
+    if (newline.status === "ok") return newline;
+    return { ...newline, error: `${framed.error ?? "framed failed"}; newline retry failed: ${newline.error ?? "unknown"}` };
+  }
+  return framed;
+}
+
+async function probeMcpServerWithMode(server: McpServerConfig, command: string, mode: "framed" | "newline"): Promise<NonNullable<McpServerDiagnostic["protocol"]>> {
   const startedAt = Date.now();
   const timeoutMs = Math.min(Math.max(server.timeoutMs ?? 3000, 1000), 15000);
   let child: ChildProcessWithoutNullStreams | undefined;
@@ -151,7 +162,7 @@ async function probeMcpServer(server: McpServerConfig, command: string): Promise
       },
       stdio: ["pipe", "pipe", "pipe"]
     });
-    client = new McpProbeClient(child, timeoutMs);
+    client = new McpProbeClient(child, timeoutMs, mode);
     await client.request("initialize", {
       protocolVersion: "2024-11-05",
       capabilities: {},
@@ -173,7 +184,12 @@ async function probeMcpServer(server: McpServerConfig, command: string): Promise
       signal: failure?.signal
     };
   } finally {
-    if (child && !child.killed) child.kill();
+    if (child && !child.killed) {
+      child.stdin.destroy();
+      child.stdout.destroy();
+      child.stderr.destroy();
+      child.kill("SIGKILL");
+    }
   }
 }
 
@@ -189,7 +205,7 @@ class McpProbeClient {
   private exitCode: number | null | undefined;
   private signal: string | null | undefined;
 
-  constructor(private readonly child: ChildProcessWithoutNullStreams, private readonly timeoutMs: number) {
+  constructor(private readonly child: ChildProcessWithoutNullStreams, private readonly timeoutMs: number, private readonly mode: "framed" | "newline") {
     child.stdout.on("data", (chunk: Buffer) => this.onData(chunk));
     child.stderr.on("data", (chunk: Buffer) => {
       this.stderr = `${this.stderr}${chunk.toString("utf8")}`.slice(-1000);
@@ -220,19 +236,19 @@ class McpProbeClient {
         reject(new Error(`MCP 请求超时: ${method}${this.stderr ? ` stderr=${this.stderr}` : ""}`));
       }, this.timeoutMs);
       this.pending.set(id, { resolve, reject, timer });
-      this.child.stdin.write(frameJson(payload));
+      this.child.stdin.write(encodeJson(payload, this.mode));
     });
   }
 
   notify(method: string, params: unknown): void {
-    this.child.stdin.write(frameJson({ jsonrpc: "2.0", method, params }));
+    this.child.stdin.write(encodeJson({ jsonrpc: "2.0", method, params }, this.mode));
   }
 
   private onData(chunk: Buffer): void {
     this.buffer = Buffer.concat([this.buffer, chunk]);
     try {
       while (true) {
-        const parsed = readFrame(this.buffer);
+        const parsed = readMessage(this.buffer, this.mode);
         if (!parsed) return;
         this.buffer = parsed.rest;
         this.onMessage(parsed.message);
@@ -262,12 +278,20 @@ class McpProbeClient {
   }
 }
 
-function frameJson(value: unknown): string {
+function encodeJson(value: unknown, mode: "framed" | "newline"): string {
+  if (mode === "newline") return `${JSON.stringify(value)}\n`;
   const body = JSON.stringify(value);
   return `Content-Length: ${Buffer.byteLength(body, "utf8")}\r\n\r\n${body}`;
 }
 
-function readFrame(buffer: Buffer<ArrayBufferLike>): { message: unknown; rest: Buffer<ArrayBufferLike> } | null {
+function readMessage(buffer: Buffer<ArrayBufferLike>, mode: "framed" | "newline"): { message: unknown; rest: Buffer<ArrayBufferLike> } | null {
+  if (mode === "newline") {
+    const lineEnd = buffer.indexOf("\n");
+    if (lineEnd < 0) return null;
+    const line = buffer.subarray(0, lineEnd).toString("utf8").trim();
+    if (!line) return { message: undefined, rest: buffer.subarray(lineEnd + 1) };
+    return { message: JSON.parse(line), rest: buffer.subarray(lineEnd + 1) };
+  }
   const headerEnd = buffer.indexOf("\r\n\r\n");
   if (headerEnd < 0) return null;
   const header = buffer.subarray(0, headerEnd).toString("utf8");

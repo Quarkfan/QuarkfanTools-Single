@@ -1,4 +1,4 @@
-import type { AppConfig, BotConfig, ModelProviderConfig, SkillReviewRule } from "./types.js";
+import type { AppConfig, BotConfig, BrowserWorkflowGovernanceConfig, ModelProviderConfig, SkillReviewRule } from "./types.js";
 import { isValidCronExpression } from "./scheduled-task-core.js";
 
 export type LegacyConfig = Partial<AppConfig> & {
@@ -74,6 +74,13 @@ export function mergeConfig(base: AppConfig, override: LegacyConfig): AppConfig 
       ...base.runtime,
       ...override.runtime,
       maxAgentTurns: Math.max(10, Math.min(100, override.runtime?.maxAgentTurns ?? base.runtime.maxAgentTurns ?? 60)),
+      browserAgentApprovalTtlMinutes: normalizeBrowserAgentApprovalTtlMinutes(
+        override.runtime?.browserAgentApprovalTtlMinutes ?? base.runtime.browserAgentApprovalTtlMinutes
+      ),
+      browserWorkflowGovernance: normalizeBrowserWorkflowGovernance(
+        base.runtime.browserWorkflowGovernance,
+        override.runtime?.browserWorkflowGovernance
+      ),
       customAppArtifacts: normalizeCustomAppArtifacts(override.runtime?.customAppArtifacts ?? base.runtime.customAppArtifacts),
       customAppReplyProcessing: normalizeCustomAppReplyProcessing(override.runtime?.customAppReplyProcessing ?? base.runtime.customAppReplyProcessing),
       customAppReplyProcessingByApp: normalizeCustomAppReplyProcessingByApp(
@@ -82,6 +89,48 @@ export function mergeConfig(base: AppConfig, override: LegacyConfig): AppConfig 
       skillReviewRules: normalizeSkillReviewRules(override.runtime?.skillReviewRules ?? base.runtime.skillReviewRules)
     }
   };
+}
+
+function normalizeBrowserWorkflowGovernance(
+  base: BrowserWorkflowGovernanceConfig | undefined,
+  override: Partial<BrowserWorkflowGovernanceConfig> | undefined
+): BrowserWorkflowGovernanceConfig {
+  const defaults: BrowserWorkflowGovernanceConfig = {
+    enabled: true,
+    defaultRuntimeOnly: true,
+    defaultForbiddenTools: ["mcp__playwright__browser_*"],
+    defaultConfirmationMode: "runtime-owner-approval",
+    genericBackofficeTriggers: [
+      "后台", "管理系统", "客户系统", "订单系统", "零售系统", "ERP", "CRM", "WMS", "进销存",
+      "backoffice", "admin", "dashboard", "portal", "console"
+    ],
+    browserIntentTriggers: [
+      "打开", "访问", "登录", "扫码", "二维码", "认证", "查询", "查看", "操作", "点击", "填写",
+      "截图", "调整", "修改", "变更", "提交", "保存", "删除", "导出", "执行"
+    ],
+    manualAuthTriggers: ["扫码", "二维码", "企业微信登录", "微信登录", "登录", "授权", "OAuth", "SSO"],
+    sensitiveActionTriggers: [
+      "会员调整", "修改会员等级", "变更级别", "账号角色", "权限", "价格", "库存", "订单状态",
+      "提交", "保存", "确认", "删除", "启用", "禁用", "导出"
+    ]
+  };
+  const source = { ...defaults, ...(base ?? {}), ...(override ?? {}) };
+  return {
+    enabled: source.enabled !== false,
+    defaultRuntimeOnly: source.defaultRuntimeOnly !== false,
+    defaultForbiddenTools: normalizeStringList(source.defaultForbiddenTools, defaults.defaultForbiddenTools),
+    defaultConfirmationMode: String(source.defaultConfirmationMode || defaults.defaultConfirmationMode).trim() || defaults.defaultConfirmationMode,
+    genericBackofficeTriggers: normalizeStringList(source.genericBackofficeTriggers, defaults.genericBackofficeTriggers),
+    browserIntentTriggers: normalizeStringList(source.browserIntentTriggers, defaults.browserIntentTriggers),
+    manualAuthTriggers: normalizeStringList(source.manualAuthTriggers, defaults.manualAuthTriggers),
+    sensitiveActionTriggers: normalizeStringList(source.sensitiveActionTriggers, defaults.sensitiveActionTriggers)
+  };
+}
+
+function normalizeStringList(value: unknown, fallback: string[]): string[] {
+  const source = Array.isArray(value) ? value : fallback;
+  const result = source.map(String).map((item) => item.trim()).filter(Boolean);
+  return [...new Set(result)].slice(0, 200);
 }
 
 function normalizeModelConfig(base: AppConfig["model"], override: LegacyConfig["model"]): AppConfig["model"] {
@@ -168,6 +217,12 @@ function normalizeModelProviderCompatibilityMode(value: unknown): ModelProviderC
   return value === "openai" ? "openai" : "anthropic";
 }
 
+function normalizeBrowserAgentApprovalTtlMinutes(value: unknown): number {
+  const minutes = Math.floor(Number(value ?? 30));
+  if (!Number.isFinite(minutes)) return 30;
+  return Math.max(1, Math.min(1440, minutes));
+}
+
 function normalizeCustomAppArtifacts(value: unknown): NonNullable<AppConfig["runtime"]["customAppArtifacts"]> {
   const input = value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
   const retentionDays = Math.floor(Number(input.retentionDays ?? 7));
@@ -221,12 +276,20 @@ function normalizeSkillReviewRules(value: unknown): SkillReviewRule[] {
 }
 
 function defaultSkillReviewRules(): SkillReviewRule[] {
-  return [{
-    id: "professional-qa-source-attribution",
-    title: "专业知识问答来源标注",
-    enabled: true,
-    rule: "在涉及专业知识问答的 Skill（如皮肤知识）中，SKILL.md 增加引用来源标注指令：要求 Agent 回答时先检索 Skill knowledge/ 目录中的内部知识，再结合外部标准知识，并在回答中明确标注\"内部知识\"与\"外部知识\"的来源区分。内部知识引用需标注具体来源文件和段落，外部知识需标注参考标准或通用来源。"
-  }];
+  return [
+    {
+      id: "professional-qa-source-attribution",
+      title: "专业知识问答来源标注",
+      enabled: true,
+      rule: "在涉及专业知识问答的 Skill（如皮肤知识）中，SKILL.md 增加引用来源标注指令：要求 Agent 回答时先检索 Skill knowledge/ 目录中的内部知识，再结合外部标准知识，并在回答中明确标注\"内部知识\"与\"外部知识\"的来源区分。内部知识引用需标注具体来源文件和段落，外部知识需标注参考标准或通用来源。"
+    },
+    {
+      id: "browser-agent-skill-contract",
+      title: "浏览器自动化 Skill 结构规范",
+      enabled: true,
+      rule: "涉及 BROWSER_AGENT_TASK、browser-use、网页后台、OMS、政务查询、客户系统操作或浏览器自主操作的 Skill，必须遵守 docs/browser-agent-skill-architecture.md：业务流程沉到 Skill 自己的 SKILL.md、knowledge/ 和 references/；默认 browserMode 为 isolated；提供稳定 sessionKey；声明人工认证两阶段、扫码后继续目标、敏感动作 Owner 确认、最大步骤/重试/终止条件；客户侧结果不得暴露本机产物目录、截图绝对路径或视频路径；必须提供 browser-workflow.json 描述入口、登录后页面、认证、敏感动作和终止条件，并按 runtime.browserWorkflowGovernance 声明 runtimeOnly、forbiddenTools 和 confirmationMode。"
+    }
+  ];
 }
 
 function defaultLongTaskNoticeText(): string {
@@ -260,8 +323,11 @@ function normalizeProvider(provider: unknown): BotConfig["provider"] {
 }
 
 function normalizeEventTypes(provider: unknown, eventTypes: unknown): string[] {
-  if (Array.isArray(eventTypes) && eventTypes.some(Boolean)) return eventTypes.map(String).filter(Boolean);
-  return normalizeProvider(provider) === "wecom" ? ["message.receive"] : ["im.message.receive_v1"];
+  if (normalizeProvider(provider) === "wecom") {
+    return Array.isArray(eventTypes) && eventTypes.some(Boolean) ? eventTypes.map(String).filter(Boolean) : ["message.receive"];
+  }
+  const values = Array.isArray(eventTypes) && eventTypes.some(Boolean) ? eventTypes.map(String).filter(Boolean) : ["im.message.receive_v1"];
+  return [...new Set([...values, "im.message.receive_v1", "card.action.trigger"])];
 }
 
 function normalizeProviderOptions(options: unknown): Record<string, string> {

@@ -29,9 +29,11 @@ declare global {
       clearFileCacheStorage(): Promise<StorageStats>;
       clearMessageCursorStorage(): Promise<StorageStats>;
       clearFileCacheEntryStorage(cacheKey: string): Promise<StorageStats>;
+      clearFileCacheEntriesStorage(cacheKeys: string[]): Promise<StorageStats>;
       repairFileCacheStorage(): Promise<StorageStats>;
       clearCustomAppArtifactsStorage(): Promise<StorageStats>;
       clearExpiredCustomAppArtifactsStorage(): Promise<StorageStats>;
+      clearSelectedCustomAppArtifactsStorage(ids: string[]): Promise<StorageStats>;
       startBot(botId: string): Promise<RuntimeSnapshot>;
       stopBot(botId: string): Promise<RuntimeSnapshot>;
       backfillBot(botId: string): Promise<{ queued: number; chats: number }>;

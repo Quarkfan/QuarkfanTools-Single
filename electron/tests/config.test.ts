@@ -66,6 +66,7 @@ test("migrates a legacy single bot config", () => {
   assert.deepEqual(config.bots[0]?.capabilityRefs, []);
   assert.deepEqual(config.bots[0]?.commandBindings, []);
   assert.deepEqual(config.bots[0]?.oauthScopes, []);
+  assert.deepEqual(config.bots[0]?.eventTypes, ["im.message.receive_v1", "card.action.trigger"]);
   assert.equal(config.bots[0]?.pendingReaction, "OnIt");
   assert.equal(config.model.multimodalEnabled, true);
 });
@@ -472,6 +473,43 @@ test("adds a bounded max agent turns runtime config", () => {
   assert.equal(mergeConfig(base, {}).runtime.maxAgentTurns, 60);
   assert.equal(mergeConfig(base, { runtime: { ...base.runtime, maxAgentTurns: 500 } }).runtime.maxAgentTurns, 100);
   assert.equal(mergeConfig(base, { runtime: { ...base.runtime, maxAgentTurns: 1 } }).runtime.maxAgentTurns, 10);
+});
+
+test("normalizes browser agent approval ttl in minutes", () => {
+  assert.equal(mergeConfig(base, {}).runtime.browserAgentApprovalTtlMinutes, 30);
+  assert.equal(mergeConfig(base, { runtime: { ...base.runtime, browserAgentApprovalTtlMinutes: 0 } }).runtime.browserAgentApprovalTtlMinutes, 1);
+  assert.equal(mergeConfig(base, { runtime: { ...base.runtime, browserAgentApprovalTtlMinutes: 9999 } }).runtime.browserAgentApprovalTtlMinutes, 1440);
+});
+
+test("normalizes browser workflow governance extension points", () => {
+  const defaults = mergeConfig(base, {}).runtime.browserWorkflowGovernance;
+  assert.equal(defaults?.enabled, true);
+  assert.equal(defaults?.defaultRuntimeOnly, true);
+  assert.ok(defaults?.defaultForbiddenTools.includes("mcp__playwright__browser_*"));
+  assert.equal(defaults?.defaultConfirmationMode, "runtime-owner-approval");
+  assert.ok(defaults?.genericBackofficeTriggers.includes("CRM"));
+  assert.ok(defaults?.sensitiveActionTriggers.includes("会员调整"));
+
+  const custom = mergeConfig(base, {
+    runtime: {
+      ...base.runtime,
+      browserWorkflowGovernance: {
+        enabled: true,
+        defaultRuntimeOnly: true,
+        defaultForbiddenTools: ["mcp__playwright__browser_*", "custom_tool"],
+        defaultConfirmationMode: "runtime-owner-approval",
+        genericBackofficeTriggers: ["业务中台", "业务中台"],
+        browserIntentTriggers: ["巡检"],
+        manualAuthTriggers: ["短信验证码"],
+        sensitiveActionTriggers: ["冻结账户"]
+      }
+    }
+  }).runtime.browserWorkflowGovernance;
+  assert.deepEqual(custom?.genericBackofficeTriggers, ["业务中台"]);
+  assert.deepEqual(custom?.browserIntentTriggers, ["巡检"]);
+  assert.deepEqual(custom?.manualAuthTriggers, ["短信验证码"]);
+  assert.deepEqual(custom?.sensitiveActionTriggers, ["冻结账户"]);
+  assert.deepEqual(custom?.defaultForbiddenTools, ["mcp__playwright__browser_*", "custom_tool"]);
 });
 
 test("defaults UI theme to system and normalizes invalid values", () => {

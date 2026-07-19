@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, shell } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, powerMonitor, powerSaveBlocker, shell } from "electron";
 import path from "node:path";
 import { QuarkfanToolsRuntime } from "./runtime.js";
 import { saveConfig } from "./config.js";
@@ -14,7 +14,7 @@ import { copyCustomAppTemplate, customAppPreview, importCustomAppFolder, removeC
 import { copySuiteTemplate, importSuiteFolder, removeSuiteFolder, saveSuiteManifest, suitePreview, upgradeSuiteFolder } from "./suites.js";
 import { syncSkillMarket } from "./skill-market.js";
 import { scheduledTaskRunHistory } from "./scheduled-tasks.js";
-import { clearAllCustomAppArtifactStorage, clearAllSessionStorage, clearExpiredCustomAppArtifactStorage, clearExpiredStorage, clearFileCacheEntryStorage, clearFileCacheStorage, clearMessageCursorStorage, clearSelectedSessionStorage, repairFileCacheStorage, storageSessionDetail, storageSessionDetailsByChat, storageStats } from "./storage.js";
+import { clearAllCustomAppArtifactStorage, clearAllSessionStorage, clearExpiredCustomAppArtifactStorage, clearExpiredStorage, clearFileCacheEntriesStorage, clearFileCacheEntryStorage, clearFileCacheStorage, clearMessageCursorStorage, clearSelectedCustomAppArtifactStorage, clearSelectedSessionStorage, repairFileCacheStorage, storageSessionDetail, storageSessionDetailsByChat, storageStats } from "./storage.js";
 import { appInfo } from "./release-notes.js";
 import { resourceDirectory, type ResourceLocationKind } from "./resource-locations.js";
 import { enforceRemoteAuthPolicy, nextRemoteAuthCheckDelayMs } from "./auth-gate.js";
@@ -27,6 +27,7 @@ let mainWindow: BrowserWindow | null = null;
 const hasSingleInstanceLock = app.requestSingleInstanceLock();
 let quittingAfterRuntimeStop = false;
 let authCheckTimer: ReturnType<typeof setTimeout> | null = null;
+let eventStreamPowerBlockerId: number | null = null;
 
 if (!hasSingleInstanceLock) app.quit();
 
@@ -55,6 +56,18 @@ function scheduleRemoteAuthChecks(): void {
       if (allowed) scheduleRemoteAuthChecks();
     });
   }, nextRemoteAuthCheckDelayMs());
+}
+
+function updateEventStreamPowerBlocker(): void {
+  const hasRunningBots = runtime.snapshot().runningBotIds.length > 0;
+  if (hasRunningBots && eventStreamPowerBlockerId === null) {
+    eventStreamPowerBlockerId = powerSaveBlocker.start("prevent-app-suspension");
+    void runtime.logger.write("info", "已启用事件订阅保活", `powerSaveBlocker=${eventStreamPowerBlockerId}`);
+  } else if (!hasRunningBots && eventStreamPowerBlockerId !== null) {
+    if (powerSaveBlocker.isStarted(eventStreamPowerBlockerId)) powerSaveBlocker.stop(eventStreamPowerBlockerId);
+    void runtime.logger.write("info", "已关闭事件订阅保活", `powerSaveBlocker=${eventStreamPowerBlockerId}`);
+    eventStreamPowerBlockerId = null;
+  }
 }
 
 function createWindow(): void {
@@ -87,7 +100,14 @@ if (hasSingleInstanceLock) {
     scheduleRemoteAuthChecks();
     await migrateLegacyData();
     await runtime.initialize();
+    updateEventStreamPowerBlocker();
     createWindow();
+    powerMonitor.on("resume", () => {
+      void runtime.recoverEventStreams("macOS resume").finally(updateEventStreamPowerBlocker);
+    });
+    powerMonitor.on("unlock-screen", () => {
+      void runtime.recoverEventStreams("macOS unlock-screen").finally(updateEventStreamPowerBlocker);
+    });
     app.on("activate", () => {
       if (BrowserWindow.getAllWindows().length === 0) createWindow();
     });
@@ -143,7 +163,10 @@ function summarizeLarkOAuthResult(result: string): string {
   }
 }
 
-runtime.on("snapshot", (snapshot) => sendToRenderer("runtime:snapshot", snapshot));
+runtime.on("snapshot", (snapshot) => {
+  updateEventStreamPowerBlocker();
+  sendToRenderer("runtime:snapshot", snapshot);
+});
 runtime.on("log", (entry) => sendToRenderer("runtime:log", entry));
 
 ipcMain.handle("runtime:snapshot", () => runtime.snapshot());
@@ -275,6 +298,11 @@ ipcMain.handle("storage:clear-cache-entry", async (_event, cacheKey: string) => 
   await runtime.logger.write(removed ? "success" : "warn", removed ? "已删除文件缓存条目" : "文件缓存条目不存在", String(cacheKey ?? ""));
   return storageStats(runtime.snapshot().config);
 });
+ipcMain.handle("storage:clear-cache-entries", async (_event, cacheKeys: string[]) => {
+  const removed = await clearFileCacheEntriesStorage(Array.isArray(cacheKeys) ? cacheKeys : []);
+  await runtime.logger.write(removed > 0 ? "success" : "warn", removed > 0 ? "已批量删除文件缓存条目" : "未选择可删除的文件缓存条目", `${removed} 条`);
+  return storageStats(runtime.snapshot().config);
+});
 ipcMain.handle("storage:repair-cache", async () => {
   const report = await repairFileCacheStorage();
   await runtime.logger.write("success", "文件缓存索引校验完成", `移除索引 ${report.removedEntries} 条 / 移除孤立内容 ${report.removedHashes} 个 / 修复字段 ${report.repairedEntries} 处`);
@@ -292,6 +320,13 @@ ipcMain.handle("storage:clear-expired-custom-app-artifacts", async () => {
   const removed = await clearExpiredCustomAppArtifactStorage(runtime.snapshot().config);
   await runtime.initialize(false);
   await runtime.logger.write("success", "已清理过期自定义应用运行产物", `${removed} 个应用 workspace；配置、授权和应用本体已保留`);
+  return storageStats(runtime.snapshot().config);
+});
+ipcMain.handle("storage:clear-selected-custom-app-artifacts", async (_event, ids: string[]) => {
+  await runtime.stop();
+  const removed = await clearSelectedCustomAppArtifactStorage(Array.isArray(ids) ? ids : []);
+  await runtime.initialize(false);
+  await runtime.logger.write(removed > 0 ? "success" : "warn", removed > 0 ? "已批量清理自定义应用运行产物" : "未选择可清理的自定义应用运行产物", `${removed} 个应用 workspace；配置、授权和应用本体已保留`);
   return storageStats(runtime.snapshot().config);
 });
 ipcMain.handle("runtime:start-bot", async (_event, botId: string) => {

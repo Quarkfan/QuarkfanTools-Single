@@ -6,6 +6,53 @@
 
 ## Unreleased
 
+## v2.2.14 - 2026-07-19
+
+- Browser Agent 扫码/人工认证续跑识别兼容飞书群聊 at 前缀：用户在群里回复 `@机器人 好了`、`@机器人 扫码完成` 等确认语时，Runtime 会在进入普通 Agent 前直接命中上一轮 continuation，复用原始用户需求和浏览器会话继续执行，避免误回复“任务已提交 Runtime”但实际没有后续截图或视频。
+- Browser Agent 新增通用“敏感动作暂停点”状态机：browser-use 结果中出现 `approval` 字段、审批截图，或“等待 Owner 确认 / 暂停审批 / 确认后点击提交”等自然语言暂停信号时，Runtime 会先把操作过程视频回复原会话，再自动向 Owner 私聊发送交互卡片。
+- Owner 通过敏感动作卡片后，Runtime 会构造 `approvalContinuation` 续跑任务，复用当前浏览器 session 和暂停页面 URL，要求先核对页面仍处于上一轮截图/视频中的待提交状态，再只点击一次确认/提交/保存按钮；如果状态不一致、按钮不可用或疑似已提交，会停止并截图说明，避免重复提交或误操作。
+- 浏览器自动化扩展设计进一步收口：敏感动作暂停、Owner 二次确认、视频回传、路径脱敏、扫码续跑、可见浏览器审批和会话保活都作为 Runtime 通用机制；具体客户系统仍通过 Skill 的 `SKILL.md`、`browser-workflow.json`、`knowledge/` 和 `references/` 声明入口、菜单、字段、搜索策略、敏感动作和终止条件，不把 OMS 等业务流程继续堆进 Runtime。
+- browser-use runner 提示词补充敏感动作输出规范：普通任务遇到提交/保存/确认/会员等级变更等动作时必须停在最终按钮前并写明“等待Owner确认后，将执行...”；Owner 通过后的续跑任务禁止再次要求审批，只允许核对后一击提交。
+- 应用内 Browser Agent 结果类型保留 runner `diagnostics.currentUrl/currentTitle/history*`，便于暂停审批和续跑任务从真实当前页面恢复，而不是只依赖模型摘要。
+
+## v2.2.13 - 2026-07-17
+
+- 新增内置 `yld365-oms-assistant` Skill，用于赢丽多新零售商城 OMS（`a.yld365.cn`）扫码登录、会话复用、左侧菜单定位、查询/截图/受控操作和操作过程视频返回。该 Skill 默认使用 `isolated`，只有用户明确要求可见浏览器时才允许请求 `managed-browser` / `user-chrome`，且仍需 Owner 审批。
+- Browser Agent 扫码登录续跑补齐内部 `manualAuthContinuation` 标记：用户扫码后回复“好了/已登录/认证成功”时，Runtime 会继续原任务，不再把已经进入 `/welcome`、首页、工作台或控制台的页面误判成新的二维码等待任务。
+- Browser Agent Skill 扩展点配置化：系统设置新增 `runtime.browserWorkflowGovernance`，可配置默认 `runtimeOnly`、默认禁用工具、默认审批模式、通用后台触发词、网页操作意图词、人工认证触发词和敏感动作触发词；已授权 Skill 的 `browser-workflow.json` 可声明自己的 `triggers/excludeTriggers` 并继承全局默认。命中 Runtime-only workflow 时默认 Playwright MCP 会被禁用，任务强制交给 Browser Agent Runtime，避免未来客户后台 Skill 继续写代码特例。
+- Skill 规则校验新增默认“浏览器自动化 Skill 结构规范”规则，要求浏览器类 Skill 使用 `browser-workflow.json` 描述触发边界、默认模式、稳定 session key、认证续跑、敏感动作审批、终止条件和客户侧结果脱敏，并按 `runtime.browserWorkflowGovernance` 声明 runtime-only、禁用工具和审批模式。内置 OMS Skill 已迁移到 `SKILL.md` + `browser-workflow.json` + `knowledge/` + `references/` 结构，便于后续客户系统 Skill 扩展。
+- 应用内使用手册补充 Browser Agent、赢丽多 OMS 和浏览器 Skill 扩展治理说明，明确 Bot 授权、Owner open_id、默认无头、显式可见 Chrome、扫码截图回传、继续口令、敏感动作确认、操作过程视频返回，以及新增客户后台 Skill 时如何配置全局治理和 Skill workflow 契约。
+- 重点修复客户 OMS 浏览器 Agent 链路：Browser Agent 的 `.browser-agent-sessions/` 从单条飞书消息资源目录迁移到稳定的连续会话 workspace，同一飞书会话/同一发送者继续操作 OMS 时会复用同一 profile，避免每轮新消息都换目录导致反复扫码登录。
+- Owner 免审批 scope 改为使用 Browser Agent 真实 session key。对于 OMS / ERP / CRM / 客户后台等按站点 origin 稳定化的任务，即使模型输出了不同 `sessionKey`，同一 Bot、同一会话、同一目标站点也能命中同一授权周期，减少连续动作反复请求授权。
+- 严格禁止用户未指定时打开可见浏览器：用户原话没有明确要求“拉起浏览器 / 打开可见浏览器 / 用内置或托管浏览器 / 打开我的 Chrome / 用用户或本机浏览器”时，即使 Skill 或模型输出了 `managed-browser` / `user-chrome`，Runtime 也会强制降级为 `isolated`，不会向 Owner 请求打开窗口。
+- Browser Agent 三条执行路径统一发送操作过程 MP4：普通执行、Owner 通过后续跑、Owner 拒绝可见浏览器后的无头降级续跑都会先尝试回复视频，再发送文字结果。
+- Browser Agent 文本结果不再暴露本机产物目录、截图绝对路径或视频文件路径；视频发送成功时只提示“操作过程视频已发送”，发送失败时只给出文字结果和运行时检查提示。
+- 存储管理补齐批量清理体验：会话、文件缓存、自定义应用运行产物均支持“全选当前列表”和“清理所选”。
+
+## v2.2.12 - 2026-07-17
+
+- 新增 Browser Agent `managed-browser` 模式：在不复用用户日常 Chrome 数据的前提下，使用安装包内 Playwright Chromium / Chrome for Testing 拉起可见托管浏览器窗口，解决部分站点在 headless shell 下空白、HTTP 400 或被防护拦截，但又不希望依赖客户预装 Chrome 的场景。
+- `browser-tools` 和 Agent 提示词补充三种浏览器模式选择：普通网页默认 `isolated`；headless 被拦截或政务/后台站点需要真实可见浏览器时用 `managed-browser`；只有用户明确要求“打开我的 Chrome / 用已有浏览器状态”时才用 `user-chrome`。
+- 内置 `nmpa-cosmetics-search` Skill 默认改用 `managed-browser`。特殊注册、牙膏、生产企业等从国家药监局化妆品总入口 `https://www.nmpa.gov.cn/datasearch/home-index.html#category=hzp` 开始；高级搜索页 `search-result.html` 可尝试但若跳回药品类目必须回到化妆品总入口。国产普通化妆品备案保留 `https://hzpba.nmpa.gov.cn/gccx/` 入口，但进入前必须先拿到产品名称、备案编号、备案人企业名称三项中的至少一项；搜索后向下滚动查看结果并打开详情，最多尝试 3 组条件、同一动作连续最多 2 次，避免无限重试。
+- `nmpa-cosmetics-search` 官方查询前会先在 Skill `knowledge/` 或已挂载知识库中搜索用户提问，尽量找到完整产品名称、备案编号和备案人企业名称；魔介相关产品会优先读取内置记录的飞书资料入口或授权飞书消息/知识库内容，先提取最相关全名再查官方库，禁止直接用“魔介玻色因”等简称或成分词查询。命中结果必须打开详情并综合详情字段、备案主体、生产企业、附件和标签样稿，其中产品标签样稿优先级最高；遇验证码时允许用多模态大模型识别，连续失败则截图停止。
+- 收窄 `nmpa-cosmetics-search` 触发边界：仅用于国家药监局/NMPA/化妆品备案/注册/标签样稿查询，不再承接 OMS、ERP、客户后台、订单后台或普通网页操作；这类需求应交给通用 `browser-tools` 浏览器 Agent 能力。
+- 打包准备脚本现在同时校验 Playwright headless shell 和完整 Chrome for Testing 主程序；2.2.12 起缺少包内托管浏览器会直接阻断 `pack:prepare`，避免发出无法执行 `managed-browser` 的安装包。
+- Browser Agent 会把过程截图自动合成为一个简短 MP4 幻灯片并尝试作为飞书视频回复发送；普通文本回复不再暴露本机产物目录、截图绝对路径等调试信息，调试路径仅保留在本地日志和存储中。
+- 修复 Browser Agent isolated 模式“单次任务可完成，但下一轮继续又要求登录”的状态保持问题：Runtime 现在会给 Agent 产出的 `BROWSER_AGENT_TASK` 自动补入当前飞书 `chat_id`、发送者和消息 ID，避免默认 session key 依赖模型记忆；runner 同时阻止 browser-use 把 QuarkfanTools 托管的 `.browser-agent-sessions/<session-key>/profile/` 误判为 Chrome profile 后复制到临时目录，确保登录态、cookie 和本地存储写回同一个持久 profile。后续排查时，isolated 持久会话的 `actualUserDataDir` 应指向 `.browser-agent-sessions/.../profile`，而不是 `browser-use-user-data-dir-*` 临时目录。
+- 修复运行台可能在 Browser Agent 或普通消息已结束后仍显示 1 个运行中任务的问题：飞书回复接口 `replyToMessage` 现在统一走带 30 秒超时的 `runLarkCapture` 封装，避免最终回复或 Owner 续跑反馈的 lark-cli 子进程挂住时无限占用任务槽。
+- 优化内置 `nmpa-cosmetics-search` Skill：Browser Agent 任务要求先关闭 introJs/浮窗/遮罩，在国家药监局化妆品总入口内选择类别、填写搜索框并点击放大镜，必须实际执行搜索并打开详情或说明失败发生在哪一步，避免只访问首页后就结束。
+
+## v2.2.11 - 2026-07-17
+
+- 修复客户现场 Browser Agent / Owner 审批仍提示无法发给 Owner 的问题：飞书排障详情确认 `ownerOpenId` 已正确读取为 `ou_...`，真正失败字段是消息接口 `uuid`，也就是 `lark-cli --idempotency-key`；旧值 `owner-${bot.id}-${request.id}` 在 UUID 形态 Bot ID 下会超过飞书 50 字符限制。Owner 审批现在继续使用交互卡片，但幂等键改为稳定短 hash，卡片动态内容也改为更保守的 `plain_text` 元素。若卡片仍被租户或接口拒绝，Runtime 会记录警告并用普通私聊文本保留审批链路。Owner 通过 Browser Agent 请求后，同一 Bot、同一会话、同一目标站点或会话 key 的同类操作默认 30 分钟内免再次审批，避免连续网页动作反复打断。
+- 修复 Browser Agent 出现 `browser-use task finished without a final result` 时缺少可排查产物的问题：runner 现在会在存在 `startUrl` 时先直接导航并保存起始截图，再交给 browser-use Agent；即使 Agent 没有返回最终文本，也会返回当前 URL、页面标题、最近错误、截图和 runner stdout/stderr 日志，便于扫码登录和客户现场排障。
+- 默认 Playwright MCP 和 Browser Agent `isolated` 模式改为优先使用安装包内 Playwright headless shell，确保“不拉起用户 Chrome 窗口”的网页访问、截图和扫码页展示能力可自包含运行；`user-chrome` 仅用于明确需要用户日常浏览器状态的场景。MCP 诊断同时兼容 Content-Length framing 和 newline JSON-RPC，避免 Playwright MCP 实际可用但诊断误报。
+- Browser Agent 保活会话现在与 Owner 授权周期绑定：扫码登录、OAuth、SSO 等需要保活的任务会纳入 Owner 审批窗口，到期前自动向 Owner 请求续期；通过后继续保活一个周期，拒绝或到期未续期则关闭该浏览器会话并写回 session 元数据。
+- Browser Agent 默认语言改为中文：用户未指定其他语言时，任务协议、runner 提示和浏览器启动参数都会优先使用 `zh-CN`，目标站点支持多语言时要求保持或切换为简体中文，最终结果也默认中文。
+- 修正 Browser Agent `user-chrome` 链路：用户明确要求拉起 Chrome、打开用户浏览器或使用已有浏览器状态时，Agent 提示会强制选择 `browserMode:"user-chrome"`；runner 会使用系统 Google Chrome，并复制用户 Chrome profile 到临时目录后拉起可见 Chrome，结果中记录浏览器模式、Chrome profile、实际 user data dir 和可执行路径，避免误走 isolated/headless 或临时空白 Chrome 环境。
+- 系统设置新增“浏览器 Agent 授权周期（分钟）”，默认 30 分钟；该配置同时控制 Owner 通过后的同类任务免审批窗口和 Browser Agent 保活续期周期，范围 1-1440 分钟。
+- 修复 macOS 锁屏或睡眠恢复后飞书事件订阅容易断开的问题：Bot 运行期间应用会启用 `prevent-app-suspension`，降低 App Nap 对长连接的影响；系统 resume / unlock-screen 后会主动重建所有运行中 Bot 的事件订阅，而不是只等待子进程自行退出后重连。
+
 ## v2.2.9 - 2026-07-17
 
 - 修复 Browser Agent 扫码登录和多轮网页任务每轮重新开始的问题：`isolated` 模式会按 Bot / Skill / chat_id / sender_id 复用 `.browser-agent-sessions/<session-key>/profile/` 下的受控 browser-use profile，二维码、OAuth、SSO、企业微信登录等人工授权场景会返回截图后保活受控浏览器会话，下一轮优先重连并继续使用登录态；若 CDP 不可连但旧浏览器仍占用 profile，会先温和关闭旧进程再用同一 profile 重开。

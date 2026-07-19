@@ -314,6 +314,8 @@ export interface AppConfig {
     approvalPolicy: "untrusted" | "on-request" | "never";
     maxConcurrentTasks: number;
     maxAgentTurns?: number;
+    browserAgentApprovalTtlMinutes?: number;
+    browserWorkflowGovernance?: BrowserWorkflowGovernanceConfig;
     customAppArtifacts?: {
       autoCleanup: boolean;
       retentionDays: number;
@@ -330,6 +332,17 @@ export interface AppConfig {
     }>;
     skillReviewRules?: SkillReviewRule[];
   };
+}
+
+export interface BrowserWorkflowGovernanceConfig {
+  enabled: boolean;
+  defaultRuntimeOnly: boolean;
+  defaultForbiddenTools: string[];
+  defaultConfirmationMode: "runtime-owner-approval" | "manual" | string;
+  genericBackofficeTriggers: string[];
+  browserIntentTriggers: string[];
+  manualAuthTriggers: string[];
+  sensitiveActionTriggers: string[];
 }
 
 export interface SkillReviewRule {
@@ -353,7 +366,7 @@ export interface ModelProviderConfig {
 
 export type ModelProviderCompatibilityMode = "anthropic" | "openai";
 
-export type BrowserAgentMode = "isolated" | "user-chrome";
+export type BrowserAgentMode = "isolated" | "managed-browser" | "user-chrome";
 
 export interface BrowserAgentTaskRequest {
   goal: string;
@@ -362,6 +375,9 @@ export interface BrowserAgentTaskRequest {
   sessionKey?: string;
   persistSession?: boolean;
   keepAlive?: boolean;
+  manualAuthContinuation?: boolean;
+  approvalContinuation?: boolean;
+  locale?: string;
   requireOwnerApproval?: boolean;
   skillId?: string;
   source?: "skill" | "command" | "agent" | "manual";
@@ -378,7 +394,7 @@ export interface BrowserAgentTaskRequest {
 export interface BrowserAgentTaskResult {
   status: "success" | "completed" | "failed" | "needs-approval" | "unavailable";
   summary: string;
-  steps: Array<{
+  steps: Array<string | {
     index: number;
     action: string;
     url?: string;
@@ -389,6 +405,12 @@ export interface BrowserAgentTaskResult {
     path: string;
     caption: string;
   }>;
+  summaryVideo?: {
+    path: string;
+    coverPath: string;
+    caption: string;
+  };
+  summaryVideoError?: string;
   artifactsDir: string;
   session?: {
     key: string;
@@ -397,10 +419,29 @@ export interface BrowserAgentTaskResult {
     cdpUrl?: string;
     pid?: number | null;
     keptAlive?: boolean;
+    keepAliveExpiresAt?: string;
+    browserMode?: BrowserAgentMode;
+    executablePath?: string;
+    chromeProfile?: {
+      userDataDir?: string;
+      profileDirectory?: string;
+      profileName?: string;
+    } | null;
+    actualUserDataDir?: string | null;
+    actualProfileDirectory?: string | null;
   };
   approval?: {
     reason: string;
     proposedAction: string;
+  };
+  diagnostics?: {
+    currentUrl?: string;
+    currentTitle?: string;
+    earlyManualAuthReturn?: boolean;
+    historyUrls?: string[];
+    historyActions?: string[];
+    historyErrors?: string[];
+    tracePath?: string;
   };
   error?: string;
 }

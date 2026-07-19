@@ -1,0 +1,107 @@
+{
+  "schemaVersion": 1,
+  "id": "yld365-oms-assistant",
+  "title": "赢丽多 OMS 浏览器流程",
+  "triggers": [
+    "a.yld365.cn",
+    "赢丽多 OMS",
+    "魔介 OMS",
+    "MJ 后台",
+    "新零售商城后台",
+    "操作 OMS",
+    "查看 OMS",
+    "会员调整"
+  ],
+  "excludeTriggers": [
+    "国家药监局",
+    "NMPA",
+    "化妆品备案",
+    "标签样稿",
+    "普通网页",
+    "飞书知识库"
+  ],
+  "startUrl": "https://a.yld365.cn/login/login",
+  "postLoginUrl": "https://a.yld365.cn/welcome",
+  "defaultBrowserMode": "isolated",
+  "allowedVisibleModes": [
+    "managed-browser",
+    "user-chrome"
+  ],
+  "visibleModeRequiresExplicitUserWording": true,
+  "runtimeOnly": true,
+  "forbiddenTools": [
+    "mcp__playwright__browser_*"
+  ],
+  "confirmationMode": "runtime-owner-approval",
+  "sessionKey": "oms:a.yld365.cn",
+  "persistSession": true,
+  "keepAliveForAuth": true,
+  "locale": "zh-CN",
+  "authentication": {
+    "type": "qr-or-manual",
+    "signals": [
+      "二维码",
+      "扫码",
+      "企业微信登录",
+      "微信登录",
+      "登录",
+      "认证"
+    ],
+    "continuePhrases": [
+      "好了",
+      "已登录",
+      "登录成功",
+      "认证成功",
+      "扫码完成",
+      "扫完了",
+      "已扫码"
+    ],
+    "expiredPhrases": [
+      "超时了",
+      "二维码过期了",
+      "重新来",
+      "没看到二维码"
+    ],
+    "behavior": "看到二维码或认证页后截图，停留等待用户扫码；用户确认后复用同一会话继续原始目标。"
+  },
+  "knowledge": [
+    "knowledge/menu-structure-reference.md"
+  ],
+  "references": [
+    "references/workflow.md"
+  ],
+  "sensitiveActions": [
+    "保存",
+    "提交",
+    "确认",
+    "删除",
+    "启用",
+    "禁用",
+    "修改会员等级",
+    "会员调整",
+    "账号角色",
+    "权限",
+    "价格",
+    "库存",
+    "订单状态",
+    "导出客户数据",
+    "导出会员数据",
+    "导出手机号",
+    "上传文件",
+    "批量操作"
+  ],
+  "stopConditions": [
+    "连续 3 次无法加载登录页、无法看到二维码或页面无变化时停止并截图说明。",
+    "用户未完成扫码时，不要假装已登录，也不要继续寻找系统菜单。",
+    "已登录后连续 2 次找不到目标菜单或页面时，停止并返回已查看的菜单、截图和下一步需要用户补充的信息。",
+    "不确定按钮含义时不要点击确定、提交、保存或删除，先截图说明。",
+    "不要无限刷新、循环点击或打开大量无关标签页。"
+  ],
+  "output": {
+    "includeConclusion": true,
+    "includeActualMenuPath": true,
+    "includeStepSummary": true,
+    "sendSummaryVideo": true,
+    "hideLocalPaths": true
+  }
+}

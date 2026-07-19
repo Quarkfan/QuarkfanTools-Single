@@ -122,6 +122,39 @@ process.stdin.on("data", (chunk) => {
   });
 });
 
+test("probes newline-delimited stdio MCP protocol", async () => {
+  const serverCode = `
+process.stdin.setEncoding("utf8");
+let buffer = "";
+process.stdin.on("data", function(chunk) {
+  buffer += chunk;
+  while (true) {
+    const end = buffer.indexOf("\\n");
+    if (end < 0) return;
+    const line = buffer.slice(0, end).trim();
+    buffer = buffer.slice(end + 1);
+    if (!line) continue;
+    const message = JSON.parse(line);
+    if (message.method === "initialize") process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: { protocolVersion: "2024-11-05", capabilities: {}, serverInfo: { name: "line", version: "1.0.0" } } }) + "\\n");
+    if (message.method === "tools/list") process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: { tools: [{ name: "browser_navigate" }] } }) + "\\n");
+  }
+});
+`;
+  const diagnostics = await mcpServerDiagnostics({
+    ...baseConfig,
+    bots: [{
+      ...baseConfig.bots[0]!,
+      capabilityRefs: [{ kind: "mcp", id: "line-mcp", enabled: true, policy: { allowAgentUse: true } }]
+    }],
+    mcpServers: [
+      { id: "line-mcp", name: "Line MCP", enabled: true, transport: "stdio", command: process.execPath, args: ["-e", serverCode], env: [], description: "", timeoutMs: 1000 }
+    ]
+  }, { probeProtocol: true, persistProbeLog: false });
+  assert.equal(diagnostics[0]?.status, "ok");
+  assert.equal(diagnostics[0]?.protocol?.status, "ok");
+  assert.deepEqual(diagnostics[0]?.protocol?.tools, ["browser_navigate"]);
+});
+
 test("keeps MCP startup failure stderr and exit code in protocol diagnostics", async () => {
   await withTempProject(async () => {
     const diagnostics = await mcpServerDiagnostics({

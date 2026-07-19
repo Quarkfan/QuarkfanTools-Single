@@ -5,7 +5,7 @@ import test from "node:test";
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { normalizeLarkEvent } from "../lark-event.js";
 import { filterLarkEventStderr, isLarkEventSubscribeCommand, larkEventSubscribeArgs, larkUserLoginArgs } from "../lark-commands.js";
-import { getLarkBotIdentityFromOpenApi, larkRuntimeEnvironment, materializeLarkCachedFile, normalizeLarkConfigProfilesContent, parseLarkBotIdentity, removeMessageReaction, resolveLarkCommand, sendTextToChat } from "../lark-cli.js";
+import { getLarkBotIdentityFromOpenApi, larkRuntimeEnvironment, materializeLarkCachedFile, normalizeLarkConfigProfilesContent, parseLarkBotIdentity, removeMessageReaction, replyImageToMessage, replyToMessage, replyVideoToMessage, resolveLarkCommand, sendTextToChat, sendTextToUser } from "../lark-cli.js";
 import { selectLarkMessageTarget } from "../lark-message-router.js";
 import { messageTargetsBot } from "../message-target.js";
 import type { BotConfig, LarkBotIdentity } from "../types.js";
@@ -255,14 +255,42 @@ test("uses typed shortcut flags for sending text and deleting reactions", async 
 
   try {
     const fakeBot = { ...bot, id: "shortcut-flags", cliPath: binary };
+    await replyToMessage(fakeBot, "om_reply", "reply text");
+    await replyVideoToMessage(fakeBot, "om_video", path.join(dir, "browser-agent-summary.mp4"), path.join(dir, "browser-agent-summary-cover.jpg"));
+    await replyImageToMessage(fakeBot, "om_image", path.join(dir, "qr.png"));
     await sendTextToChat(fakeBot, "oc_chat", "hello");
+    await sendTextToUser(fakeBot, "ou_owner", "owner notice", "owner-text-key");
     await removeMessageReaction(fakeBot, "om_message", "reaction_1");
 
     const calls = (await readFile(logPath, "utf8")).trim().split("\n").map((line) => JSON.parse(line) as string[]);
-    const sendCall = calls.find((args) => args.includes("+messages-send"));
+    const replyCall = calls.find((args) => args.includes("+messages-reply"));
+    assert.ok(replyCall);
+    assert.deepEqual(replyCall.slice(replyCall.indexOf("--message-id"), replyCall.indexOf("--message-id") + 2), ["--message-id", "om_reply"]);
+    assert.deepEqual(replyCall.slice(replyCall.indexOf("--text"), replyCall.indexOf("--text") + 2), ["--text", "reply text"]);
+    assert.ok(!replyCall.includes("--content"));
+
+    const videoReplyCall = calls.find((args) => args.includes("+messages-reply") && args.includes("--video"));
+    assert.ok(videoReplyCall);
+    assert.deepEqual(videoReplyCall.slice(videoReplyCall.indexOf("--message-id"), videoReplyCall.indexOf("--message-id") + 2), ["--message-id", "om_video"]);
+    assert.deepEqual(videoReplyCall.slice(videoReplyCall.indexOf("--video"), videoReplyCall.indexOf("--video") + 2), ["--video", "browser-agent-summary.mp4"]);
+    assert.deepEqual(videoReplyCall.slice(videoReplyCall.indexOf("--video-cover"), videoReplyCall.indexOf("--video-cover") + 2), ["--video-cover", "browser-agent-summary-cover.jpg"]);
+
+    const imageReplyCall = calls.find((args) => args.includes("+messages-reply") && args.includes("--image"));
+    assert.ok(imageReplyCall);
+    assert.deepEqual(imageReplyCall.slice(imageReplyCall.indexOf("--message-id"), imageReplyCall.indexOf("--message-id") + 2), ["--message-id", "om_image"]);
+    assert.deepEqual(imageReplyCall.slice(imageReplyCall.indexOf("--image"), imageReplyCall.indexOf("--image") + 2), ["--image", "qr.png"]);
+
+    const sendCall = calls.find((args) => args.includes("+messages-send") && args.includes("--chat-id"));
     assert.ok(sendCall);
     assert.deepEqual(sendCall.slice(sendCall.indexOf("--text"), sendCall.indexOf("--text") + 2), ["--text", "hello"]);
     assert.ok(!sendCall.includes("--content"));
+
+    const userSendCall = calls.find((args) => args.includes("+messages-send") && args.includes("--user-id"));
+    assert.ok(userSendCall);
+    assert.deepEqual(userSendCall.slice(userSendCall.indexOf("--user-id"), userSendCall.indexOf("--user-id") + 2), ["--user-id", "ou_owner"]);
+    assert.deepEqual(userSendCall.slice(userSendCall.indexOf("--text"), userSendCall.indexOf("--text") + 2), ["--text", "owner notice"]);
+    assert.deepEqual(userSendCall.slice(userSendCall.indexOf("--idempotency-key"), userSendCall.indexOf("--idempotency-key") + 2), ["--idempotency-key", "owner-text-key"]);
+    assert.ok(!userSendCall.includes("--chat-id"));
 
     const deleteCall = calls.find((args) => args.includes("delete"));
     assert.ok(deleteCall);
@@ -334,6 +362,38 @@ test("normalizes a Feishu message event", () => {
   assert.deepEqual(message?.resources, []);
   assert.ok(message?.receivedAt);
   assert.equal(message?.createdAt, "1781330000000");
+});
+
+test("normalizes owner card action events as owner commands", () => {
+  const message = normalizeLarkEvent({
+    header: {
+      event_id: "evt_card_1",
+      event_type: "card.action.trigger",
+      create_time: "1781330000001",
+      app_id: "cli_test"
+    },
+    event: {
+      operator: { open_id: "ou_owner" },
+      context: {
+        open_message_id: "om_card",
+        open_chat_id: "oc_owner"
+      },
+      action: {
+        value: {
+          qft_owner_command: "/owner abc123 通过"
+        }
+      }
+    }
+  });
+
+  assert.equal(message?.eventId, "evt_card_1");
+  assert.equal(message?.messageId, "om_card");
+  assert.equal(message?.chatId, "oc_owner");
+  assert.equal(message?.chatType, "p2p");
+  assert.equal(message?.senderId, "ou_owner");
+  assert.equal(message?.messageType, "interactive");
+  assert.equal(message?.text, "/owner abc123 通过");
+  assert.equal(message?.sourceAppId, "cli_test");
 });
 
 test("routes mentioned group messages by resolved bot open id", () => {

@@ -104,3 +104,17 @@
 - 决策：所有 lark-cli 子进程设置当前 Bot 专属 `HOME=state/bots/<bot-id>/lark-home`，使官方 lark-cli 的 OAuth 加密材料和 `keychain-downgrade` 的 `master.key.file` 落在 Bot 状态目录下。Agent sandbox 只放行当前 Bot 状态目录，不再允许真实用户全局 `~/Library/Application Support/lark-cli/`。
 - 原因：源码确认 `LARKSUITE_CLI_CONFIG_DIR` 只能隔离 profile/config，macOS 安全存储路径由 HOME 和固定 service 名决定。继续使用全局目录会让多个 Bot 共享用户态 token 与 master key，破坏 Bot 维度治理。
 - 后果：升级后需要为每个需要读取飞书资料的 Bot 重新完成用户态 OAuth；换取 OAuth、密钥、profile、会话和 Skill 授权在 Bot 维度一致隔离。
+
+## D-017 浏览器自动化业务流程必须沉到 Skill
+
+- 状态：已采用
+- 决策：Browser Agent Runtime 只负责通用协议、权限、Owner 审批、人工认证续跑、会话保活、浏览器模式治理、截图视频产物、路径脱敏和运行态收尾；OMS、国家药监局、客户后台、政务查询等具体业务流程必须写入对应 Skill 的 `SKILL.md`、`knowledge/` 和 `references/`。新增浏览器自动化场景时，不得把具体网站菜单、字段、按钮、搜索策略、产品名、客户流程或验证码策略写进 `electron/runtime.ts`、`electron/browser-agent.ts` 或 browser-use runner。
+- 原因：浏览器自动化会快速覆盖大量客户系统；如果把每个系统的流程写进 Runtime，会造成核心代码膨胀、难以测试、误激活风险上升，并破坏 Skill 可导入、可替换、可授权的扩展模型。
+- 后果：新增此类能力时，优先新增或修改独立 Skill；只有跨 Skill 通用能力缺失时才修改 Runtime。稳定规范记录在 `docs/browser-agent-skill-architecture.md`，后续 Skill 规则校验也应围绕该文档增加默认规则。
+
+## D-018 Browser Agent 敏感动作采用通用暂停点状态机
+
+- 状态：已采用
+- 决策：Browser Agent 的任务启动审批、可见浏览器审批、扫码/人工认证续跑、保活续期和最终敏感提交确认分开处理。提交、保存、确认、会员等级/权限/角色变更、导出敏感数据等最终动作必须先停在页面上并返回证据；Runtime 识别结构化 `approval`、审批截图或“等待 Owner 确认”等自然语言暂停点后，先向原会话回传操作过程视频，再向 Owner 发送交互卡片。Owner 通过后由 Runtime 构造内部 `approvalContinuation` 任务，复用同一浏览器 session 和暂停页面，只核对并执行一次确认/提交。
+- 原因：Owner 允许启动浏览器自动化并不等于允许最终修改客户系统数据。敏感动作需要“看得见证据、可拒绝、可续跑、可审计”的闭环，同时不能要求每个 Skill 自己实现发卡片和恢复会话。
+- 后果：Runtime 可以包含跨 Skill 的敏感暂停识别和续跑机制，但不得包含具体客户系统的菜单、字段或业务判断。Skill 负责告诉 Agent 哪些动作敏感、哪些字段必须展示、如何终止；Runtime 负责统一发卡片、续跑、路径脱敏和视频回传。

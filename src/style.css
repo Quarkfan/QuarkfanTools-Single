@@ -185,6 +185,9 @@ button:disabled { opacity: .35; cursor: not-allowed; }
 .bot-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; margin-top: 18px; }
 .config-panel { padding-bottom: 17px; }
 .config-panel .panel-title { margin-bottom: 17px; }
+.panel-subsection { margin: 10px 17px 12px; padding: 12px 0 4px; border: 1px solid var(--panel-border); background: color-mix(in srgb, var(--panel) 72%, transparent); }
+.panel-subsection h4 { margin: 0 16px 4px; color: var(--text); font-size: 12px; font-weight: 700; }
+.panel-subsection label { padding-right: 16px; padding-left: 16px; }
 .bot-card .panel-title > div { display: flex; gap: 6px; }
 .bot-card .panel-title button { padding: 5px 8px; font-size: 9px; }
 .bot-note { display: block; margin: -2px 17px 8px; color: #627269; font-size: 10px; line-height: 1.5; }
@@ -406,6 +409,8 @@ label small { color: #536159; line-height: 1.5; }
 .run-status.skipped { border-color: #6e5b2d; color: #e5cf8c; }
 .run-status.cache { border-color: #5b647a; color: #aebfff; }
 .cache-entry-row { grid-template-columns: 58px minmax(0, 1fr) auto; align-items: center; }
+.selectable-cache-entry-row { grid-template-columns: 18px 58px minmax(0, 1fr) auto; }
+.selectable-cache-entry-row input { width: auto; }
 .cache-entry-row small { display: block; margin-top: 5px; color: #617168; font-size: 10px; word-break: break-all; }
 .run-detail-content { flex: 1 1 auto; min-height: 0; overflow: auto; padding: 18px; }
 .run-detail-body { margin: 0; padding: 14px; border: 1px solid #27332d; background: #101a15; color: #c6d2ca; white-space: pre-wrap; word-break: break-word; font: 11px/1.65 "Menlo", monospace; }

@@ -1,4 +1,5 @@
 import type { LarkMention, LarkMessage, LarkMessageResource } from "./types.js";
+import { cardActionChatId, cardActionEventId, cardActionMessageId, isOwnerCardActionEvent, ownerCommandFromCardAction, ownerOpenIdFromCardAction } from "./escalations.js";
 
 function extractText(payload: any): string {
   const content = payload?.event?.message?.content ?? payload?.message?.content ?? payload?.content ?? "";
@@ -79,6 +80,26 @@ function extractSourceAppId(payload: any): string | undefined {
 }
 
 export function normalizeLarkEvent(payload: any): LarkMessage | null {
+  if (isOwnerCardActionEvent(payload)) {
+    const eventId = cardActionEventId(payload);
+    const messageId = cardActionMessageId(payload) || eventId;
+    return {
+      eventId,
+      messageId,
+      chatId: cardActionChatId(payload),
+      chatType: "p2p",
+      senderId: ownerOpenIdFromCardAction(payload),
+      messageType: "interactive",
+      text: ownerCommandFromCardAction(payload),
+      resources: [],
+      createdAt: payload?.header?.create_time ? String(payload.header.create_time) : undefined,
+      receivedAt: new Date().toISOString(),
+      provider: "lark",
+      sourceAppId: extractSourceAppId(payload),
+      mentions: [],
+      raw: payload
+    };
+  }
   const event = payload?.event ?? payload;
   const message = event?.message ?? event;
   const sender = event?.sender?.sender_id ?? event?.sender ?? {};

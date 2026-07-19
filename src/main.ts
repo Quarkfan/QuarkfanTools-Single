@@ -1,6 +1,6 @@
 import "./style.css";
 import logoUrl from "../logo.png";
-import type { AppConfig, AppInfo, BotConfig, CapabilityAuditReport, CapabilityAuditSummary, CustomAppPreview, LarkChatListItem, LarkChatListResult, LogEntry, McpServerDiagnostic, PlatformConnectorDiagnostic, RuntimeSnapshot, ScheduledTask, ScheduledTaskRunSummary, SessionTranscriptEvent, SkillReviewResult, SkillPreview, StorageSessionDetail, StorageStats, SuitePreview, WeComChatListResult } from "../electron/types";
+import type { AppConfig, AppInfo, BotConfig, BrowserWorkflowGovernanceConfig, CapabilityAuditReport, CapabilityAuditSummary, CustomAppPreview, LarkChatListItem, LarkChatListResult, LogEntry, McpServerDiagnostic, PlatformConnectorDiagnostic, RuntimeSnapshot, ScheduledTask, ScheduledTaskRunSummary, SessionTranscriptEvent, SkillReviewResult, SkillPreview, StorageSessionDetail, StorageStats, SuitePreview, WeComChatListResult } from "../electron/types";
 
 const app = document.querySelector<HTMLDivElement>("#app")!;
 let snapshot: RuntimeSnapshot;
@@ -70,6 +70,8 @@ const helpTopics: Record<string, { title: string; body: string }> = {
   apiKey: { title: "API Key", body: "模型服务认证密钥，仅保存在本机配置文件，不提交到 Git。" },
   maxConcurrentTasks: { title: "最大并发任务数", body: "限制不同会话同时运行的 Agent 数量。同一会话始终串行处理，避免上下文交叉。" },
   maxAgentTurns: { title: "单次 Agent 最大步数", body: "限制一次消息处理中 Agent 可执行的工具调用轮数。复杂检索可适当调高，范围 10-100。" },
+  browserAgentApprovalTtlMinutes: { title: "浏览器 Agent 授权周期", body: "Owner 通过浏览器 Agent 请求后，同一会话同类操作的免审批窗口和浏览器保活续期周期。单位分钟，默认 30。" },
+  browserWorkflowGovernance: { title: "浏览器 Skill 扩展治理", body: "高级扩展配置。用于声明哪些浏览器后台类 Skill 必须交给 Browser Agent Runtime、默认禁用哪些工具、敏感动作和登录态触发词。具体客户系统仍应在 Skill 自己的 browser-workflow.json 中声明 triggers、excludeTriggers、入口、认证、敏感动作和终止条件。" },
   customAppArtifacts: { title: "自定义应用运行产物", body: "自定义应用执行时写入当前会话 workspace 的截图、临时 JSON 和调试文件。清理只删除运行产物，不删除自定义应用本体、Bot 配置或授权。" },
   customAppReplyProcessing: { title: "自定义应用回复后处理", body: "每个自定义应用可以分别配置原样返回或总结后返回。启用总结后，主进程会用当前模型配置对该应用输出做一次无工具文本总结，API Key 不会下放给自定义应用。" },
   multimodalEnabled: { title: "多模态视觉能力", body: "开启后图片消息和 PowerPoint 预览可作为视觉输入交给模型；关闭后只处理文本内容。" },
@@ -134,6 +136,14 @@ function escapeHtml(value: unknown): string {
 
 function parseScopes(value: string): string[] {
   return [...new Set(value.split(/[\s,]+/).map((item) => item.trim()).filter(Boolean))];
+}
+
+function parseGovernanceList(value: FormDataEntryValue | null): string[] {
+  return [...new Set(String(value ?? "").split(/[\n,]+/).map((item) => item.trim()).filter(Boolean))];
+}
+
+function governanceLines(items: string[] | undefined): string {
+  return (items ?? []).join("\n");
 }
 
 function modelProviders(config: AppConfig): NonNullable<AppConfig["model"]["providers"]> {
@@ -1295,6 +1305,19 @@ function renderManual(): string {
             <p>Skill 必须包含 <code>SKILL.md</code>。本地导入或 Git 市场同步后默认不会授权给任何 Bot，需要在 Bot 编辑弹窗里显式勾选。</p>
             <p>Git 技能市场只支持 HTTPS 仓库。仓库根目录、一级子目录、二级子目录中的 <code>SKILL.md</code> 会被发现；更深层级当前不会扫描。</p>
             <p>技能市场列表可按来源筛选，点击 Skill 可预览说明和文件清单。正在被 Bot 使用的本地 Skill 不能直接删除，需要先取消授权。</p>
+            <p><strong>Skill 规则校验</strong>位于技能市场顶部。规则用自然语言描述，可勾选启用；导入本地 Skill 后会自动评审，也可手动点击“规则校验”。专业知识问答默认要求区分内部知识和外部知识来源；浏览器自动化 Skill 默认要求拆分结构化流程、认证续跑、敏感动作确认和结果脱敏。本地导入 Skill 命中可修复问题时，可点击“一键修改”。</p>
+            <p><strong>浏览器自动化 Skill 扩展：</strong>新增客户后台、政务查询或业务系统 Skill 时，建议在 Skill 目录提供 <code>browser-workflow.json</code>，声明 <code>triggers</code>、<code>excludeTriggers</code>、入口、登录后页面、人工认证、敏感动作和终止条件。系统设置里的“浏览器 Skill 扩展治理”可配置默认 <code>runtimeOnly</code>、禁用工具、审批模式，以及通用后台、操作意图、人工认证和敏感动作触发词。命中后应用会禁用默认 Playwright MCP，改由 Browser Agent Runtime 承接。</p>
+          </section>
+          <section>
+            <h3>浏览器 Agent 与 OMS</h3>
+            <p>浏览器 Agent 用于网页查询、网页操作、生成操作手册、扫码登录后的继续任务，以及客户后台类流程。普通用户不需要安装 Python、browser-use、Playwright 或 ffmpeg；安装包会内置这些运行时。客户机器需要安装 Google Chrome，这是当前唯一允许的外部前置条件。</p>
+            <p>使用前需要在 Bot 编辑弹窗的“能力”分组显式勾选“浏览器 Agent 自动化”，并按需授权 <code>browser-tools</code> 或具体业务 Skill。赢丽多 OMS 使用内置 <code>yld365-oms-assistant</code>，需要同时授权该 Skill，并配置 Owner open_id，便于可见浏览器和敏感动作审批。</p>
+            <p>默认模式是 <code>isolated</code>：应用使用本机 Chrome 的无头隔离 profile，不会打开用户看得见的 Chrome 窗口，也不会读取用户日常 Chrome 登录态。同一 Bot、同一飞书会话和同一发送者会复用稳定浏览器会话，扫码、OAuth 或 SSO 登录态会保存在受控 profile 中，下一轮继续任务优先复用。</p>
+            <p>只有用户明确说“拉起浏览器”“打开可见浏览器”“用我的 Chrome”“使用已有浏览器状态”等，才会进入可见浏览器链路，并先向 Owner 请求确认。Owner 拒绝可见浏览器不等于拒绝任务，应用会降级为无头隔离模式继续尝试。可见浏览器执行期间，用户不要操作电脑、鼠标、键盘或浏览器窗口，避免影响自动化点击和填写。</p>
+            <p>OMS 扫码登录时，Agent 会打开 <code>https://a.yld365.cn/login/login</code>，确认二维码后把截图回复到原飞书会话并停留等待。用户扫码完成后回复“好了”“已登录”“认证成功”即可继续同一任务；如果二维码过期，回复“超时了”或重新发起任务，Agent 会重新打开登录页截图。</p>
+            <p>涉及提交、付款、删除、发布、发送消息、权限、密钥、会员等级调整等敏感动作时，Agent 必须先截图展示将要操作的页面和关键字段，暂停等待 Owner 交互卡片确认。操作过程视频会先返回原会话；Owner 通过后 Runtime 会复用同一浏览器会话和暂停页面，只核对并执行一次确认/提交，拒绝则不会继续提交。同一会话同类浏览器任务的启动授权周期可在系统设置中配置，默认 30 分钟。</p>
+            <p>扩展同类后台 Skill 时，不需要修改 Runtime 代码。将具体系统的菜单、字段、搜索策略、登录后继续目标和停止条件写入 Skill 自己的 <code>SKILL.md</code>、<code>knowledge/</code>、<code>references/</code> 和 <code>browser-workflow.json</code>；全局扩展点在系统设置中配置，并会随完整配置导出 / 导入一起迁移。</p>
+            <p>客户侧结果应包含结论、实际菜单路径、关键步骤摘要和操作过程视频。普通回复不展示本机产物目录、截图绝对路径或视频文件路径；这些路径只保留在本机日志和排障包中。</p>
           </section>
           <section>
             <h3>能力与自定义应用</h3>
@@ -1479,6 +1502,10 @@ function renderStorage(): string {
     <section class="page-tab-panel ${activeStorageSection === "sessions" ? "active" : ""}">
       <div class="panel storage-card session-selector">
         <div class="panel-title"><span>SELECT SESSION CLEANUP</span><small>${storage.sessions.length} sessions</small></div>
+        <div class="run-history-toolbar">
+          <button type="button" class="ghost compact" id="select-visible-sessions" ${storage.sessions.length === 0 ? "disabled" : ""}>全选当前列表</button>
+          <button class="ghost compact" id="clear-selected" ${pendingAttr("clear-selected", storage.sessions.length === 0)}>${actionPending("clear-selected") ? "清理中" : "清理所选会话"}</button>
+        </div>
         <div class="session-list">
           ${storage.sessions.map((session) => `
             <div class="check session-row" data-view-session="${escapeHtml(session.id)}">
@@ -1487,14 +1514,18 @@ function renderStorage(): string {
               <button class="ghost session-view" data-id="${escapeHtml(session.id)}">查看</button>
             </div>`).join("") || `<div class="empty">当前没有连续会话存储。</div>`}
         </div>
-        <button class="ghost" id="clear-selected" ${pendingAttr("clear-selected", storage.sessions.length === 0)}>${actionPending("clear-selected") ? "清理中" : "清理所选会话"}</button>
       </div>
     </section>
     <section class="panel scheduled-runs-panel page-tab-panel ${activeStorageSection === "artifacts" ? "active" : ""}">
       <div class="panel-title"><span>CUSTOM APP ARTIFACT INDEX</span><small>${storage.customAppArtifactCount} app workspaces</small></div>
+      <div class="run-history-toolbar">
+        <button type="button" class="ghost compact" id="select-visible-custom-app-artifacts" ${storage.customAppArtifactCount === 0 ? "disabled" : ""}>全选当前列表</button>
+        <button type="button" class="danger compact" id="clear-selected-custom-app-artifacts" ${pendingAttr("clear-selected-custom-app-artifacts", storage.customAppArtifactCount === 0)}>${actionPending("clear-selected-custom-app-artifacts") ? "清理中" : "清理所选产物"}</button>
+      </div>
       <div class="run-history-list cache-entry-list">
         ${storage.customAppArtifacts.slice(0, 50).map((entry) => `
-          <article class="run-history-row cache-entry-row">
+          <article class="run-history-row cache-entry-row selectable-cache-entry-row">
+            <input type="checkbox" data-custom-app-artifact-id="${escapeHtml(entry.id)}" aria-label="选择应用产物 ${escapeHtml(entry.appId)}" />
             <div class="run-status cache">${entry.expired ? "EXPIRED" : "APP"}</div>
             <div>
               <strong>${escapeHtml(entry.appId)}</strong>
@@ -1517,10 +1548,13 @@ function renderStorage(): string {
           <option value="lark-drive-file" ${cacheSourceFilter === "lark-drive-file" ? "selected" : ""}>云盘文件</option>
           <option value="lark-drive-export" ${cacheSourceFilter === "lark-drive-export" ? "selected" : ""}>云文档导出</option>
         </select>
+        <button type="button" class="ghost compact" id="select-visible-cache-entries" ${visibleCacheEntries.length === 0 ? "disabled" : ""}>全选当前列表</button>
+        <button type="button" class="danger compact" id="clear-selected-cache-entries" ${pendingAttr("clear-selected-cache-entries", visibleCacheEntries.length === 0)}>${actionPending("clear-selected-cache-entries") ? "删除中" : "删除所选缓存"}</button>
       </div>
       <div class="run-history-list cache-entry-list">
         ${visibleCacheEntries.map((entry) => `
-          <article class="run-history-row cache-entry-row">
+          <article class="run-history-row cache-entry-row selectable-cache-entry-row">
+            <input type="checkbox" data-cache-entry-key="${escapeHtml(entry.cacheKey)}" aria-label="选择文件缓存 ${escapeHtml(entry.fileName)}" />
             <div class="run-status cache">${escapeHtml(cacheSourceShortLabel(entry.sourceType))}</div>
             <div>
               <strong>${escapeHtml(entry.fileName)}</strong>
@@ -2026,7 +2060,7 @@ function renderBotEditor(): string {
           </label>
           <label class="check">
             <input type="checkbox" data-edit-bot-runtime="${bot.id}" value="${BROWSER_AGENT_CAPABILITY_ID}" ${botHasCapability(bot, "runtime", BROWSER_AGENT_CAPABILITY_ID) ? "checked" : ""}/>
-            <span><strong>浏览器 Agent 自动化</strong><small>允许 browser-use 根据 Skill 或客户要求自主操作浏览器；返回结果需带截图产物，敏感动作和用户 Chrome 模式需 Owner 确认。</small></span>
+            <span><strong>浏览器 Agent 自动化</strong><small>允许 browser-use 根据 Skill 或客户要求自主操作浏览器；返回结果会优先发送操作过程视频，敏感动作和可见浏览器模式需 Owner 确认。</small></span>
           </label>
         </div>
       </div>
@@ -2342,6 +2376,7 @@ function renderConfig(): string {
   const c = snapshot.config;
   const providers = modelProviders(c);
   const completeProviders = completeModelProviders(c);
+  const browserWorkflowGovernance = c.runtime.browserWorkflowGovernance;
   return `
     <form id="config-form">
       ${pageTabs([
@@ -2364,6 +2399,18 @@ function renderConfig(): string {
           <label><span>失败切换${helpButton("modelProviderStrategy")}</span><select name="modelProviderFailover"><option value="false" ${!c.model.strategy?.failoverOnFailure ? "selected" : ""}>关闭，失败直接报错</option><option value="true" ${c.model.strategy?.failoverOnFailure ? "selected" : ""}>开启，失败后尝试下一个 Provider</option></select></label>
           <label><span>最大并发任务数${helpButton("maxConcurrentTasks")}</span><input name="maxConcurrentTasks" type="number" min="1" max="20" value="${c.runtime.maxConcurrentTasks}" /><small>不同会话最多同时运行的 Agent 数量；同一会话仍按顺序处理。</small></label>
           <label><span>单次 Agent 最大步数${helpButton("maxAgentTurns")}</span><input name="maxAgentTurns" type="number" min="10" max="100" value="${c.runtime.maxAgentTurns ?? 60}" /><small>复杂 Skill 或飞书资料检索会消耗更多工具调用步数；默认 60。</small></label>
+          <label><span>浏览器 Agent 授权周期（分钟）${helpButton("browserAgentApprovalTtlMinutes")}</span><input name="browserAgentApprovalTtlMinutes" type="number" min="1" max="1440" value="${c.runtime.browserAgentApprovalTtlMinutes ?? 30}" /><small>Owner 通过后同类浏览器任务免审批和保活续期的周期；默认 30 分钟。</small></label>
+          <div class="panel-subsection">
+            <h4>浏览器 Skill 扩展治理${helpButton("browserWorkflowGovernance")}</h4>
+            <label><span>启用 Runtime-only 治理</span><select name="browserWorkflowGovernanceEnabled"><option value="true" ${browserWorkflowGovernance?.enabled !== false ? "selected" : ""}>启用</option><option value="false" ${browserWorkflowGovernance?.enabled === false ? "selected" : ""}>停用</option></select><small>命中 Skill browser-workflow 或通用后台规则时，禁用默认 Playwright MCP 并交给 Browser Agent Runtime。</small></label>
+            <label><span>默认 Runtime-only</span><select name="browserWorkflowDefaultRuntimeOnly"><option value="true" ${browserWorkflowGovernance?.defaultRuntimeOnly !== false ? "selected" : ""}>是</option><option value="false" ${browserWorkflowGovernance?.defaultRuntimeOnly === false ? "selected" : ""}>否</option></select><small>Skill 未在 browser-workflow.json 声明 runtimeOnly 时使用此默认值。</small></label>
+            <label><span>默认禁用工具</span><textarea name="browserWorkflowDefaultForbiddenTools" rows="2">${escapeHtml(governanceLines(browserWorkflowGovernance?.defaultForbiddenTools ?? ["mcp__playwright__browser_*"]))}</textarea><small>每行或逗号分隔。默认禁用 mcp__playwright__browser_*，避免后台状态落到默认 MCP 会话。</small></label>
+            <label><span>默认审批模式</span><input name="browserWorkflowDefaultConfirmationMode" value="${escapeHtml(browserWorkflowGovernance?.defaultConfirmationMode ?? "runtime-owner-approval")}" /><small>默认 runtime-owner-approval；Skill 未声明 confirmationMode 时继承。</small></label>
+            <label><span>通用后台触发词</span><textarea name="browserWorkflowBackofficeTriggers" rows="3">${escapeHtml(governanceLines(browserWorkflowGovernance?.genericBackofficeTriggers))}</textarea><small>如 OMS、ERP、CRM、后台、管理系统等；具体客户系统优先写入 Skill 的 browser-workflow.json triggers。</small></label>
+            <label><span>网页操作意图词</span><textarea name="browserWorkflowIntentTriggers" rows="3">${escapeHtml(governanceLines(browserWorkflowGovernance?.browserIntentTriggers))}</textarea><small>如 打开、访问、查询、点击、填写、截图、提交等。</small></label>
+            <label><span>人工认证触发词</span><textarea name="browserWorkflowManualAuthTriggers" rows="3">${escapeHtml(governanceLines(browserWorkflowGovernance?.manualAuthTriggers))}</textarea><small>如 扫码、二维码、企业微信登录、OAuth、SSO 等。</small></label>
+            <label><span>敏感动作触发词</span><textarea name="browserWorkflowSensitiveActionTriggers" rows="3">${escapeHtml(governanceLines(browserWorkflowGovernance?.sensitiveActionTriggers))}</textarea><small>如 保存、确认、会员调整、权限、导出、删除等。</small></label>
+          </div>
           <label><span>界面主题${helpButton("uiTheme")}</span><select name="uiTheme"><option value="system" ${c.ui.theme === "system" ? "selected" : ""}>跟随系统</option><option value="light" ${c.ui.theme === "light" ? "selected" : ""}>浅色</option><option value="dark" ${c.ui.theme === "dark" ? "selected" : ""}>深色</option></select><small>切换应用界面外观，不影响模型、Bot 或权限行为。</small></label>
         </div>
         <div class="panel config-panel page-tab-panel ${activeConfigSection === "customApps" ? "active" : ""}">
@@ -3082,6 +3129,11 @@ function bindEvents(): void {
   document.querySelectorAll<HTMLButtonElement>(".skill-clear-visible").forEach((button) => {
     button.onclick = () => setVisibleBotSkills(String(button.dataset.id), false);
   });
+  document.querySelector<HTMLButtonElement>("#select-visible-sessions")?.addEventListener("click", () => {
+    const inputs = [...document.querySelectorAll<HTMLInputElement>("[data-session-id]")];
+    const checked = !inputs.every((input) => input.checked);
+    inputs.forEach((input) => { input.checked = checked; });
+  });
   document.querySelector<HTMLButtonElement>("#clear-expired")?.addEventListener("click", async () => {
     await withUiPending("clear-expired", async () => {
       storage = await window.quarkfanTools.clearExpiredStorage();
@@ -3100,6 +3152,20 @@ function bindEvents(): void {
     if (!window.confirm("确认清理文件缓存？会话记录会保留，但后续需要相关文件时可能重新下载或生成。")) return;
     await withUiPending("clear-file-cache", async () => {
       storage = await window.quarkfanTools.clearFileCacheStorage();
+      scheduledRuns = await window.quarkfanTools.scheduledRuns();
+    });
+  });
+  document.querySelector<HTMLButtonElement>("#select-visible-cache-entries")?.addEventListener("click", () => {
+    const inputs = [...document.querySelectorAll<HTMLInputElement>("[data-cache-entry-key]")];
+    const checked = !inputs.every((input) => input.checked);
+    inputs.forEach((input) => { input.checked = checked; });
+  });
+  document.querySelector<HTMLButtonElement>("#clear-selected-cache-entries")?.addEventListener("click", async () => {
+    const cacheKeys = [...document.querySelectorAll<HTMLInputElement>("[data-cache-entry-key]:checked")].map((input) => String(input.dataset.cacheEntryKey ?? "")).filter(Boolean);
+    if (cacheKeys.length === 0) return;
+    if (!window.confirm(`确认删除所选 ${cacheKeys.length} 条文件缓存？后续需要同一文件时可能重新下载或导出。`)) return;
+    await withUiPending("clear-selected-cache-entries", async () => {
+      storage = await window.quarkfanTools.clearFileCacheEntriesStorage(cacheKeys);
       scheduledRuns = await window.quarkfanTools.scheduledRuns();
     });
   });
@@ -3127,6 +3193,20 @@ function bindEvents(): void {
     if (!window.confirm("确认清理全部自定义应用运行产物？这会删除微信读取截图等调试文件，但不会删除自定义应用本体。")) return;
     await withUiPending("clear-custom-app-artifacts", async () => {
       storage = await window.quarkfanTools.clearCustomAppArtifactsStorage();
+      scheduledRuns = await window.quarkfanTools.scheduledRuns();
+    });
+  });
+  document.querySelector<HTMLButtonElement>("#select-visible-custom-app-artifacts")?.addEventListener("click", () => {
+    const inputs = [...document.querySelectorAll<HTMLInputElement>("[data-custom-app-artifact-id]")];
+    const checked = !inputs.every((input) => input.checked);
+    inputs.forEach((input) => { input.checked = checked; });
+  });
+  document.querySelector<HTMLButtonElement>("#clear-selected-custom-app-artifacts")?.addEventListener("click", async () => {
+    const ids = [...document.querySelectorAll<HTMLInputElement>("[data-custom-app-artifact-id]:checked")].map((input) => String(input.dataset.customAppArtifactId ?? "")).filter(Boolean);
+    if (ids.length === 0) return;
+    if (!window.confirm(`确认清理所选 ${ids.length} 个自定义应用运行产物？这会删除截图等调试文件，但不会删除自定义应用本体。`)) return;
+    await withUiPending("clear-selected-custom-app-artifacts", async () => {
+      storage = await window.quarkfanTools.clearSelectedCustomAppArtifactsStorage(ids);
       scheduledRuns = await window.quarkfanTools.scheduledRuns();
     });
   });
@@ -3682,6 +3762,17 @@ function bindEvents(): void {
     next.ui.theme = String(form.get("uiTheme") ?? "system") as AppConfig["ui"]["theme"];
     next.runtime.maxConcurrentTasks = Math.max(1, Math.min(20, Number(form.get("maxConcurrentTasks") ?? 2) || 2));
     next.runtime.maxAgentTurns = Math.max(10, Math.min(100, Number(form.get("maxAgentTurns") ?? 60) || 60));
+    next.runtime.browserAgentApprovalTtlMinutes = Math.max(1, Math.min(1440, Number(form.get("browserAgentApprovalTtlMinutes") ?? 30) || 30));
+    next.runtime.browserWorkflowGovernance = {
+      enabled: String(form.get("browserWorkflowGovernanceEnabled") ?? "true") === "true",
+      defaultRuntimeOnly: String(form.get("browserWorkflowDefaultRuntimeOnly") ?? "true") === "true",
+      defaultForbiddenTools: parseGovernanceList(form.get("browserWorkflowDefaultForbiddenTools")),
+      defaultConfirmationMode: String(form.get("browserWorkflowDefaultConfirmationMode") ?? "runtime-owner-approval").trim() || "runtime-owner-approval",
+      genericBackofficeTriggers: parseGovernanceList(form.get("browserWorkflowBackofficeTriggers")),
+      browserIntentTriggers: parseGovernanceList(form.get("browserWorkflowIntentTriggers")),
+      manualAuthTriggers: parseGovernanceList(form.get("browserWorkflowManualAuthTriggers")),
+      sensitiveActionTriggers: parseGovernanceList(form.get("browserWorkflowSensitiveActionTriggers"))
+    } satisfies BrowserWorkflowGovernanceConfig;
     next.runtime.customAppArtifacts = {
       autoCleanup: String(form.get("customAppArtifactsAutoCleanup") ?? "false") === "true",
       retentionDays: Math.max(1, Math.min(90, Number(form.get("customAppArtifactsRetentionDays") ?? 7) || 7))

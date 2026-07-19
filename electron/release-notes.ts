@@ -2,6 +2,65 @@ import type { AppInfo } from "./types.js";
 
 const releases: AppInfo["releases"] = [
   {
+    version: "2.2.14",
+    date: "2026-07-19",
+    highlights: [
+      "Browser Agent 扫码/人工认证续跑兼容飞书群聊 at 前缀：用户回复“@机器人 好了 / 扫码完成”时会直接复用上一轮会话和原始任务继续执行。",
+      "新增通用敏感动作暂停点：Browser Agent 在提交、保存、确认、会员等级变更等动作前暂停时，Runtime 会先回传操作过程视频，再自动向 Owner 私聊发送交互卡片。",
+      "Owner 通过敏感动作卡片后，Runtime 会复用同一个浏览器 session 和暂停页面，只核对并执行一次确认/提交；页面状态不一致或疑似已提交时会停止并截图说明。",
+      "Agent 不再允许用普通文本声称“已提交 Runtime/已调度浏览器任务”；需要浏览器执行时必须输出结构化 BROWSER_AGENT_TASK，由 Runtime 接管。",
+      "浏览器自动化扩展结构收口：扫码续跑、可见浏览器审批、敏感动作二次确认、视频回传、路径脱敏和会话保活属于 Runtime 通用机制；具体客户后台流程继续写在 Skill 的 SKILL.md、browser-workflow.json、knowledge 和 references 中。",
+      "browser-use runner 补充敏感动作输出规范，普通任务停在最终按钮前等待 Owner，Owner 通过后的续跑任务不再重复要审批。",
+      "Browser Agent 结果保留当前 URL、标题和历史诊断信息，便于审批续跑从真实暂停页面恢复。"
+    ]
+  },
+  {
+    version: "2.2.13",
+    date: "2026-07-17",
+    highlights: [
+      "重点修复客户 OMS 浏览器 Agent 链路：Browser Agent 会话目录从单条消息目录改为稳定连续会话 workspace，同一飞书会话继续操作 OMS 时复用同一 profile，减少反复扫码登录。",
+      "Owner 免审批范围改为按浏览器真实 session key 计算；同一 Bot、同一会话、同一 OMS 站点即使模型生成了不同 sessionKey，也会命中同一授权周期，避免连续动作反复请求授权。",
+      "严格禁止未指定时打开可见浏览器：用户原话没有明确要求拉起浏览器、内置/托管浏览器、Chrome 或本机浏览器时，即使 Skill 输出 managed-browser / user-chrome，Runtime 也会强制降级 isolated，不会请求 Owner 打开窗口。",
+      "Browser Agent 三条执行路径都统一发送操作过程 MP4：普通执行、Owner 通过后续跑、Owner 拒绝可见浏览器后的无头降级续跑都会先尝试回复视频，再发送文字结果。",
+      "Browser Agent 文本结果不再暴露本机产物目录、截图绝对路径或视频文件路径；视频发送成功时只提示操作过程视频已发送，发送失败时只给出文字结果和运行时检查提示。",
+      "Browser Agent 扫码/人工认证等待状态落地到 Runtime 持久续跑记录；用户回复“好了/扫码完成了继续”等确认语时会直接复用上一轮会话和原始目标继续执行，避免模型丢失上下文后重新开始。",
+      "Browser Agent 操作过程视频生成失败时会把具体原因写入运行日志和排障信息，区分缺少 ffmpeg、没有本地截图、ffmpeg 执行失败或输出缺失。",
+      "安装包不再内嵌 Playwright Chromium / Chrome for Testing，默认依赖客户机器安装 Google Chrome；打包流程会先清空 release 目录，避免旧包误发。",
+      "新增内置 yld365-oms-assistant Skill，并迁移到 SKILL.md + browser-workflow.json + knowledge + references 结构；使用手册补充 OMS 扫码、继续、Owner 审批、默认无头和操作过程视频说明。",
+      "存储管理补齐批量清理体验：会话、文件缓存、自定义应用运行产物均支持全选当前列表和清理所选。"
+    ]
+  },
+  {
+    version: "2.2.12",
+    date: "2026-07-17",
+    highlights: [
+      "新增 Browser Agent managed-browser 模式：使用安装包内 Chrome for Testing 拉起可见托管浏览器，不复用用户日常 Chrome 数据，适合 headless 被拦截但不需要客户本机 Chrome 登录态的站点。",
+      "内置 nmpa-cosmetics-search Skill 默认改用 managed-browser；特殊注册等从化妆品总入口查询，国产普通备案保留 gccx 入口，但需先拿到产品名称、备案编号、备案人企业名称三项中的至少一项，并设置最多 3 组条件/同一动作最多 2 次的终止条件。",
+      "nmpa-cosmetics-search 会先查 Skill knowledge 或已挂载知识库，魔介相关产品优先读取内置记录的飞书资料入口或授权飞书消息/知识库内容，找到完整产品名称后再查询官方库；命中后必须查看详情并优先提取标签样稿，验证码可用多模态模型识别。",
+      "收窄 nmpa-cosmetics-search 触发边界：仅用于国家药监局/NMPA/化妆品备案/注册/标签样稿查询，OMS、ERP、客户后台和普通网页操作交给通用 browser-tools。",
+      "打包准备脚本会同时校验 Playwright headless shell 和完整 Chrome for Testing 主程序；缺少包内托管浏览器时直接阻断发版。",
+      "Browser Agent 会把过程截图自动合成为简短 MP4 幻灯片并尝试作为飞书视频回复发送；文本回复不再暴露本机产物目录和截图绝对路径。",
+      "修复 Browser Agent isolated 多轮继续时登录态不稳定的问题，确保受控 profile 不被 browser-use 复制到临时目录。",
+      "修复运行台可能在任务已结束后仍显示运行中任务的问题，飞书回复动作统一带 30 秒超时。",
+      "优化国家药监局化妆品查询 Skill：必须关闭引导/浮窗并实际执行搜索或明确说明失败步骤。"
+    ]
+  },
+  {
+    version: "2.2.11",
+    date: "2026-07-17",
+    highlights: [
+      "修复 Browser Agent / Owner 审批在部分飞书环境下仍提示无法发给 Owner 的问题；Owner 审批继续使用交互卡片，幂等键改为 50 字符以内的稳定短 hash，并保守化卡片动态文本。",
+      "Owner 通过 Browser Agent 请求后，同一 Bot、同一会话、同一目标站点或会话 key 的同类操作默认 30 分钟内免再次审批。",
+      "Browser Agent 存在 startUrl 时会先直接导航并保存起始截图；即使 browser-use 没有返回最终文本，也会返回当前页面信息、截图和 runner 日志，便于扫码登录排障。",
+      "默认 Playwright MCP 和 Browser Agent isolated 模式优先使用包内 Playwright headless shell，不拉起用户 Chrome 窗口；user-chrome 仅用于明确需要用户日常浏览器状态的场景。",
+      "Browser Agent 保活会话与 Owner 授权周期绑定：到期前自动请求续期，通过后继续保活，拒绝或到期未续期则关闭浏览器会话。",
+      "Browser Agent 默认使用中文界面和中文结果；目标站点支持多语言时，除非用户明确要求其他语言，否则优先保持简体中文。",
+      "修正 user-chrome 链路：明确要求拉起 Chrome 时会使用系统 Google Chrome，并复制用户 Chrome profile 到临时目录后拉起可见浏览器，结果中展示 Chrome profile 和实际运行目录。",
+      "系统设置新增浏览器 Agent 授权周期，默认 30 分钟，可配置 Owner 免审批窗口和保活续期周期。",
+      "修复 macOS 锁屏或睡眠恢复后飞书事件订阅容易断开的问题；Bot 运行期间会请求防止应用挂起，并在系统恢复或解锁后主动重建事件订阅。"
+    ]
+  },
+  {
     version: "2.2.9",
     date: "2026-07-17",
     highlights: [
@@ -20,7 +79,7 @@ const releases: AppInfo["releases"] = [
       "能力页新增“浏览器 Agent 自动化”，默认不授权给任何 Bot；授权后默认要求 Owner 审批，避免浏览器自动操作被普通请求直接触发。",
       "支持区分隔离浏览器和用户 Chrome 模式；使用用户 Chrome 前会提醒执行期间不要操作电脑、鼠标、键盘或浏览器窗口。",
       "提交、付款、购买、删除、发布、发送消息、权限或密钥变更等敏感动作会暂停并请求 Owner 确认。",
-      "浏览器任务标准结果包含截图、步骤和产物目录；飞书请求无法看到本机浏览器时，也能通过截图和摘要了解执行状态。",
+      "浏览器任务标准结果包含截图、步骤和本地审计产物；飞书请求无法看到本机浏览器时，也能通过截图和摘要了解执行状态。",
       "MODEL PROVIDER 新增接口兼容模式，可标记 Anthropic-compatible 或 OpenAI-compatible；browser-use 优先选择 OpenAI-compatible Provider，也可回退到 Anthropic-compatible。"
     ]
   },

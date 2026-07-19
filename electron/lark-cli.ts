@@ -330,10 +330,7 @@ async function processCommand(pid: number): Promise<string> {
 
 export async function replyToMessage(bot: BotConfig, messageId: string, text: string): Promise<void> {
   await prepareLarkConfig(bot);
-  const { command, prefix } = await resolveLarkCommand(bot);
-  const args = [
-    ...prefix,
-    ...profileArgs(bot),
+  await runLarkCapture(bot, [
     "im",
     "+messages-reply",
     "--message-id",
@@ -344,13 +341,44 @@ export async function replyToMessage(bot: BotConfig, messageId: string, text: st
     bot.replyIdentity,
     "--format",
     "json"
-  ];
-  await new Promise<void>((resolve, reject) => {
-    const child = spawn(command, args, { cwd: projectRoot(), env: larkEnv(bot) });
-    let error = "";
-    child.stderr.on("data", (chunk) => (error += String(chunk)));
-    child.on("exit", (code) => (code === 0 ? resolve() : reject(new Error(error || `lark-cli exited ${code}`))));
-  });
+  ]);
+}
+
+export async function replyVideoToMessage(bot: BotConfig, messageId: string, videoPath: string, coverPath: string): Promise<void> {
+  const cwd = path.dirname(videoPath);
+  if (path.dirname(coverPath) !== cwd) throw new Error("视频和封面必须位于同一目录。");
+  await prepareLarkConfig(bot);
+  await runLarkCapture(bot, [
+    "im",
+    "+messages-reply",
+    "--message-id",
+    messageId,
+    "--video",
+    path.basename(videoPath),
+    "--video-cover",
+    path.basename(coverPath),
+    "--as",
+    bot.replyIdentity,
+    "--format",
+    "json"
+  ], cwd);
+}
+
+export async function replyImageToMessage(bot: BotConfig, messageId: string, imagePath: string): Promise<void> {
+  const cwd = path.dirname(imagePath);
+  await prepareLarkConfig(bot);
+  await runLarkCapture(bot, [
+    "im",
+    "+messages-reply",
+    "--message-id",
+    messageId,
+    "--image",
+    path.basename(imagePath),
+    "--as",
+    bot.replyIdentity,
+    "--format",
+    "json"
+  ], cwd);
 }
 
 export async function sendCardToUser(bot: BotConfig, userOpenId: string, card: unknown, idempotencyKey: string): Promise<void> {
@@ -368,6 +396,23 @@ export async function sendCardToUser(bot: BotConfig, userOpenId: string, card: u
     JSON.stringify(card),
     "--idempotency-key",
     idempotencyKey,
+    "--format",
+    "json"
+  ]);
+}
+
+export async function sendTextToUser(bot: BotConfig, userOpenId: string, text: string, idempotencyKey?: string): Promise<void> {
+  await prepareLarkConfig(bot);
+  await runLarkCapture(bot, [
+    "im",
+    "+messages-send",
+    "--as",
+    bot.replyIdentity,
+    "--user-id",
+    userOpenId,
+    "--text",
+    text,
+    ...(idempotencyKey ? ["--idempotency-key", idempotencyKey] : []),
     "--format",
     "json"
   ]);

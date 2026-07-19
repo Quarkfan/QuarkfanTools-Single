@@ -66,6 +66,8 @@ QuarkfanTools 是面向非开发环境交付的 macOS 小工具。用户配置�
 - 导入的 Skill 只进入本地 Skill 市场，默认不授权给任何机器人。
 - Skill 市场应支持自然语言校验规则列表，用户可选择哪些规则生效；导入本地 Skill 后应自动用启用规则触发 Runtime 模型评审 session，用户也可在列表中手动触发校验。评审结果应展示通过、失败或需人工确认状态；本地导入 Skill 若命中可自动修复的问题，应提供一键修改 `SKILL.md` 的入口。
 - 默认内置“专业知识问答来源标注”规则：涉及专业知识问答的 Skill（例如皮肤知识）必须在 `SKILL.md` 中要求 Agent 先检索本 Skill `knowledge/` 内部知识，再结合外部标准知识，并在回答中明确区分“内部知识”和“外部知识”。内部知识引用需标注具体来源文件和段落，外部知识需标注参考标准或通用来源。
+- 默认内置“浏览器自动化 Skill 结构规范”规则：浏览器自动化、客户后台、OMS/ERP/CRM、政务查询、扫码登录等 Skill 应提供 `browser-workflow.json`，在结构化文件中声明触发边界、排除触发词、默认 `isolated` 模式、稳定 `sessionKey`、人工认证两阶段、扫码后继续目标、敏感动作 Owner 确认、最大步骤、重试和终止条件、客户侧回复脱敏要求。`runtimeOnly`、`forbiddenTools`、`confirmationMode`、通用后台触发词、网页操作意图词、人工认证触发词和敏感动作触发词应作为 `runtime.browserWorkflowGovernance` 可配置项进入完整配置导出/导入。具体客户系统流程应沉到 Skill 目录，不继续集中写入 Browser Agent Runtime。
+- Browser Agent 敏感动作必须具备通用暂停和续跑闭环：提交、保存、确认、会员等级/权限/角色变更、导出敏感数据等最终动作前，Agent 应截图并停止在最终按钮前；Runtime 应把操作过程视频返回原会话，并向 Owner 发送交互卡片。Owner 通过后 Runtime 应复用同一浏览器 session 和暂停页面，仅核对并执行一次确认/提交；拒绝或页面状态不一致时不得继续提交。
 - 用户可导入包含 `app.json` 的自定义应用目录；导入后进入能力目录，默认不授权给任何机器人。
 - 应用必须内置可学习的自定义应用模板，至少覆盖可执行 Node 应用和需要 Owner 审批的可执行应用示例；模板应在能力页标记为内置模板，不能被用户卸载。
 - 能力页应提供自定义应用 manifest 编辑入口：本地导入应用可编辑并保存 `app.json`，保存前必须校验并在失败时回滚；内置模板必须先复制为本地副本后才能编辑。
@@ -180,7 +182,8 @@ QuarkfanTools 是面向非开发环境交付的 macOS 小工具。用户配置�
 - Office 压缩文件解析必须限制条目数量和解压体积。
 - 发布包包含运行所需的 Electron、Claude 运行时、飞书 CLI、企业微信 CLI、Git、Office 解析能力和 arm64 ffmpeg/ffprobe 视频处理运行时。
 - 飞书 CLI 必须支持本机升级路径：运行时优先使用 Bot 显式配置的 CLI 路径，其次检测本机已安装的可信 `lark-cli`，最后才使用安装包内嵌 CLI；未安装本机 CLI 的普通用户仍应拿来可用。
-- 内置 Playwright MCP 当前采用轻量 Chrome channel 运行方式；若后续要求完全不依赖目标机器已安装浏览器，发布包需要额外捆绑 Playwright Chromium 并在打包验证中核对体积与可执行路径。
+- 内置 Playwright MCP 和 Browser Agent 默认要求客户机器安装 Google Chrome。安装包不再内嵌 Playwright Chromium、Chrome for Testing 或 headless shell；`isolated` 使用本机 Chrome 的 headless 隔离 profile，且是默认模式。`managed-browser` 使用本机 Google Chrome 可见窗口和 QuarkfanTools 独立 profile，但只有用户明确要求拉起可见浏览器、内置浏览器或托管浏览器时才允许进入；用户未明确要求时 Runtime 必须强制降级 `isolated`。只有用户明确要求复用自己的浏览器状态时才进入 `user-chrome` 模式。发布包必须在打包验证中核对本机 Google Chrome、browser-use Python runtime 和 ffmpeg runtime；除 Chrome 外不得要求客户预装 Python、pip、uv、brew、Playwright 或 browser-use。
+- 命中浏览器 Runtime-only workflow 的任务应禁用默认 Playwright MCP，避免登录态或敏感业务状态落入默认 MCP 会话。该命中逻辑必须由 Skill `browser-workflow.json` 与 `runtime.browserWorkflowGovernance` 共同驱动，而不是继续在 Runtime 中增加客户系统白名单。
 
 ## 5. 当前非目标
 

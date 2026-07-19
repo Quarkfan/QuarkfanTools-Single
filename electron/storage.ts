@@ -173,6 +173,14 @@ export async function clearFileCacheEntryStorage(cacheKey: string): Promise<bool
   return removeFileCacheEntry(cacheKey);
 }
 
+export async function clearFileCacheEntriesStorage(cacheKeys: string[]): Promise<number> {
+  let removed = 0;
+  for (const cacheKey of [...new Set(cacheKeys.map((value) => String(value ?? "")).filter(Boolean))]) {
+    if (await removeFileCacheEntry(cacheKey)) removed += 1;
+  }
+  return removed;
+}
+
 export async function repairFileCacheStorage(): Promise<FileCacheRepairReport> {
   return repairFileCacheIndex();
 }
@@ -188,6 +196,14 @@ export async function clearAllCustomAppArtifactStorage(): Promise<number> {
   const stats = await storageStatsWithoutAutoCleanup();
   await Promise.all(stats.customAppArtifacts.map((item) => removeCustomAppArtifact(item)));
   return stats.customAppArtifacts.length;
+}
+
+export async function clearSelectedCustomAppArtifactStorage(ids: string[]): Promise<number> {
+  const selected = new Set(ids.map((value) => String(value ?? "")).filter(Boolean));
+  const stats = await storageStatsWithoutAutoCleanup();
+  const targets = stats.customAppArtifacts.filter((item) => selected.has(item.id));
+  await Promise.all(targets.map((item) => removeCustomAppArtifact(item)));
+  return targets.length;
 }
 
 async function storageStatsWithoutAutoCleanup(config?: AppConfig): Promise<StorageStats> {

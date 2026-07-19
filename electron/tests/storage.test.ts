@@ -3,7 +3,7 @@ import { mkdir, rm, utimes, writeFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
 import { workspaceSessionId } from "../conversation.js";
-import { clearExpiredCustomAppArtifactStorage, clearMessageCursorStorage, storageSessionDetailsByChat, storageStats } from "../storage.js";
+import { clearExpiredCustomAppArtifactStorage, clearMessageCursorStorage, clearSelectedCustomAppArtifactStorage, storageSessionDetailsByChat, storageStats } from "../storage.js";
 import type { AppConfig } from "../types.js";
 
 test("storage tracks and clears expired custom app artifacts", async () => {
@@ -55,6 +55,37 @@ test("storage tracks and clears message backfill cursors", async () => {
   await clearMessageCursorStorage();
   stats = await storageStats(testConfig(7));
   assert.equal(stats.messageCursorBytes, 0);
+  await rm(path.resolve("state", "bots", botId), { recursive: true, force: true });
+});
+
+test("storage clears selected custom app artifacts without removing unselected workspaces", async () => {
+  const botId = `storage-selected-artifact-${Date.now()}`;
+  const conversationKey = "chat:user";
+  const stateRoot = path.resolve("state", "bots", botId);
+  await mkdir(stateRoot, { recursive: true });
+  await writeFile(path.join(stateRoot, "sessions.json"), `${JSON.stringify({
+    [conversationKey]: {
+      sessionId: "claude-session",
+      updatedAt: new Date().toISOString(),
+      messageIds: []
+    }
+  }, null, 2)}\n`);
+  for (const appId of ["template.wechat-draft-assistant", "template.other-app"]) {
+    const root = path.resolve("bots", botId, "sessions", workspaceSessionId(conversationKey), "apps", appId);
+    await mkdir(root, { recursive: true });
+    await writeFile(path.join(root, "artifact.json"), appId);
+  }
+
+  let stats = await storageStats(testConfig(7));
+  const selected = stats.customAppArtifacts.find((item) => item.botId === botId && item.appId === "template.wechat-draft-assistant");
+  assert.ok(selected);
+  const removed = await clearSelectedCustomAppArtifactStorage([selected.id]);
+  assert.equal(removed, 1);
+  stats = await storageStats(testConfig(7));
+  assert.equal(stats.customAppArtifacts.some((item) => item.botId === botId && item.appId === "template.wechat-draft-assistant"), false);
+  assert.equal(stats.customAppArtifacts.some((item) => item.botId === botId && item.appId === "template.other-app"), true);
+
+  await rm(path.resolve("bots", botId), { recursive: true, force: true });
   await rm(path.resolve("state", "bots", botId), { recursive: true, force: true });
 });
 
