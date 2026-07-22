@@ -6,7 +6,7 @@
 
 QuarkfanTools 是一个自包含的 macOS 多 IM Skill Agent。用户配置兼容 Claude Messages API 的模型和一个或多个机器人；当前正式开放飞书 Provider，应用通过飞书 IM Provider 监听消息，使用 Claude Agent SDK 在机器人隔离的会话 workspace 中匹配和执行获授权 Skills，再通过原消息平台回复。企业微信 Provider 的代码、配置兼容层和 CLI 参考缓存保留，但因官方能力限制，当前 UI 与运行时入口暂时封闭。
 
-当前版本 `2.2.14`。单机版源码已经迁移为独立仓库 `git@github.com:Quarkfan/QuarkfanTools-Single.git`，父项目 `QuarkfanTools` 通过 submodule 引用本仓库；后续单机版开发、测试、打包和发版均在本仓库内完成。当前状态、风险和下一步见 [`../STATUS.md`](../STATUS.md)。
+当前版本 `2.2.15`。单机版源码已经迁移为独立仓库 `git@github.com:Quarkfan/QuarkfanTools-Single.git`，父项目 `QuarkfanTools` 通过 submodule 引用本仓库；后续单机版开发、测试、打包和发版均在本仓库内完成。当前状态、风险和下一步见 [`../STATUS.md`](../STATUS.md)。
 
 本仓库是 QuarkfanTools 2.x 单机版业务延续线。它要继续承载当前 macOS 本机产品、客户反馈、真实 IM 端到端验证、安装包发布、签名公证和 2.x 范围内的增量能力。父项目中的 Message Gateway、Context Hub、Model Hub、Capability Registry 等多模块拆分，是 3.0 甚至 5.0 的长期平台化规划，用于未来重构、抽象和多中心演进；不要把这些远期模块当作 2.x 当前开发的强依赖。
 
@@ -25,7 +25,7 @@ QuarkfanTools 是一个自包含的 macOS 多 IM Skill Agent。用户配置兼�
 | [`2.0-design.md`](2.0-design.md) | 2.0.0 定时任务、MCP、自定义应用、套件、命令和主题设计 |
 | [`2.0-e2e-checklist.md`](2.0-e2e-checklist.md) | 2.0 真实环境端到端验证清单 |
 | [`wechat-desktop-agent-poc.md`](wechat-desktop-agent-poc.md) | 微信桌面辅助 Agent PoC 边界、权限模型和后续验证 |
-| [`browser-agent-skill-architecture.md`](browser-agent-skill-architecture.md) | 浏览器自动化类 Skill 的 Runtime/Skill 边界、标准协议、人工认证续跑和扩展清单 |
+| [`browser-agent-skill-architecture.md`](browser-agent-skill-architecture.md) | Browser Workflow Kit：浏览器自动化类 Skill 的 Runtime/Skill 边界、标准协议、认证 flow、受控脚本扩展点、人工认证续跑和扩展清单 |
 | [`architecture.md`](architecture.md) | 技术结构、数据流、隔离、会话和目录模型 |
 | [`operations.md`](operations.md) | 配置、运行、数据管理、排障、构建和发布 |
 | [`codex-network-proxy-rollback.md`](codex-network-proxy-rollback.md) | 本机 Codex App 固定 Clash 代理后的撤回和验证手册 |
@@ -72,8 +72,9 @@ QuarkfanTools 是一个自包含的 macOS 多 IM Skill Agent。用户配置兼�
 | `builtin-skills/nmpa-cosmetics-search/` | 内置国家药监局化妆品查询 Skill，通过官方化妆品数据入口检索备案/注册信息并整理产品标签样稿要点 |
 | `scripts/prepare-arm64-ffmpeg.sh` | 打包前准备 arm64 ffmpeg/ffprobe runtime |
 | `builtin-skills/browser-tools/` | 内置浏览器 Agent Skill，通过受控 `BROWSER_AGENT_TASK` 协议请求 Runtime 操作浏览器 |
-| `builtin-skills/yld365-oms-assistant/browser-workflow.json` | 赢丽多 OMS 浏览器流程的结构化契约，供 Skill 校验和后续模板化复用 |
-| `docs/browser-agent-skill-architecture.md` | 浏览器自动化类 Skill 的扩展结构与禁止把业务流程写进 Runtime 的边界 |
+| `builtin-skills/yld365-oms-assistant/browser-workflow.json` | 赢丽多 OMS Browser Workflow Kit 契约，供 Skill 校验和后续模板化复用 |
+| `builtin-skills/yld365-mobiao-assistant/browser-workflow.json` | 魔表（魔介魔数据 / f-admin.yld365.cn）Browser Workflow Kit 契约，覆盖用户名密码登录、当前页面验证码识别和受控操作 |
+| `docs/browser-agent-skill-architecture.md` | Browser Workflow Kit 扩展结构与禁止把业务流程写进 Runtime 的边界 |
 | `scripts/install-arm64-browser-use-runtime.sh` | 首次打包前生成 arm64 standalone Python + browser-use + mcp runtime，客户侧不得依赖外部 Python |
 | `scripts/prepare-arm64-browser-use.sh` | 打包前强校验 Browser Agent runtime，缺 Python 或依赖不完整时阻止发版 |
 | `scripts/prepare-arm64-playwright.sh` | 打包前确认本机 Google Chrome 可用，并清理遗留 `runtime/playwright/arm64`，正式包不再内嵌 Chrome |

@@ -3,7 +3,7 @@ import path from "node:path";
 import { QuarkfanToolsRuntime } from "./runtime.js";
 import { saveConfig } from "./config.js";
 import { migrateLegacyData } from "./paths.js";
-import { fetchLarkChatList, loginLarkUser } from "./lark-cli.js";
+import { fetchLarkChatList, larkUserAuthStatus, loginLarkUser } from "./lark-cli.js";
 import { fetchWeComChatList, initializeWeComCli } from "./wecom-cli.js";
 import { mcpServerDiagnostics } from "./mcp-diagnostics.js";
 import { platformConnectorDiagnostics } from "./platform-diagnostics.js";
@@ -538,6 +538,11 @@ ipcMain.handle("lark:login-user", async (_event, botId: string) => {
     await runtime.logger.write("error", "飞书用户态授权失败", String(error), botId);
     throw error;
   }
+});
+ipcMain.handle("lark:user-auth-status", async (_event, botId: string) => {
+  const bot = runtime.snapshot().config.bots.find((item) => item.id === botId);
+  if (!bot) throw new Error("机器人不存在");
+  return larkUserAuthStatus(bot);
 });
 ipcMain.handle("lark:chat-list", async (_event, botId: string) => {
   const bot = runtime.snapshot().config.bots.find((item) => item.id === botId);

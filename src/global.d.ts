@@ -1,4 +1,4 @@
-import type { AppConfig, AppInfo, CapabilityAuditReport, CustomAppPreview, LarkChatListResult, LogEntry, McpServerDiagnostic, PlatformConnectorDiagnostic, RuntimeSnapshot, ScheduledTaskRunSummary, SkillReviewResult, SkillPreview, StorageSessionDetail, StorageStats, SuitePreview, WeComChatListResult } from "../electron/types";
+import type { AppConfig, AppInfo, CapabilityAuditReport, CustomAppPreview, LarkChatListResult, LarkUserOAuthStatus, LogEntry, McpServerDiagnostic, PlatformConnectorDiagnostic, RuntimeSnapshot, ScheduledTaskRunSummary, SkillReviewResult, SkillPreview, StorageSessionDetail, StorageStats, SuitePreview, WeComChatListResult } from "../electron/types";
 
 declare global {
   interface Window {
@@ -52,6 +52,7 @@ declare global {
       syncSkillMarket(): Promise<RuntimeSnapshot>;
       removeLocalSkill(name: string): Promise<RuntimeSnapshot>;
       loginLarkUser(botId: string): Promise<void>;
+      larkUserAuthStatus(botId: string): Promise<LarkUserOAuthStatus>;
       larkChatList(botId: string): Promise<LarkChatListResult>;
       initWeComCli(botId: string): Promise<{ output: string }>;
       weComChatList(botId: string): Promise<WeComChatListResult>;

@@ -4,7 +4,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { loadConfig } from "./config.js";
 import { runClaude, type ClaudeSuiteContext } from "./claude.js";
-import { getLarkBotIdentity, listLarkChatMessages, materializeLarkCachedFile, replyImageToMessage, replyVideoToMessage } from "./lark-cli.js";
+import { getLarkBotIdentity, listLarkChatMessages, materializeLarkCachedFile, replyCardToMessage, replyImageToMessage, replyVideoToMessage } from "./lark-cli.js";
 import { imProvider, imProviderForBot, type ImEventStream } from "./im-providers.js";
 import { Logger } from "./logger.js";
 import { preprocessOfficeResources } from "./office.js";
@@ -24,9 +24,9 @@ import { cacheMessageResources } from "./file-cache.js";
 import { commandHelpText, commandPrompt, findCommandBinding, parseSlashCommand } from "./commands.js";
 import { botCapabilityRefs, resolveBotCapabilities } from "./capabilities.js";
 import { capabilityOwnerApprovalReason } from "./capability-approval.js";
-import { BROWSER_AGENT_CAPABILITY_ID, browserAgentApprovalCheckpoint, browserAgentApprovalContinuationTask, browserAgentApprovalOwnerSummary, browserAgentHeadlessFallbackTask, browserAgentOwnerSummary, browserAgentRequiresOwnerApproval, browserAgentUserExplicitlyAllowsVisibleBrowser, browserAgentUsesVisibleBrowser, runBrowserAgentTask } from "./browser-agent.js";
+import { BROWSER_AGENT_CAPABILITY_ID, browserAgentApprovalCheckpoint, browserAgentApprovalContinuationTask, browserAgentApprovalOwnerSummary, browserAgentHeadlessFallbackTask, browserAgentOwnerSummary, browserAgentRequiresOwnerApproval, browserAgentResultLooksLikeManualAuthWait, browserAgentUserExplicitlyAllowsVisibleBrowser, browserAgentUsesVisibleBrowser, runBrowserAgentTask } from "./browser-agent.js";
 import { parseBrowserAgentTask } from "./browser-agent-protocol.js";
-import { buildBrowserAgentContinuationTask, clearBrowserAgentContinuation, getBrowserAgentContinuation, isBrowserAgentContinuationConfirmation, setBrowserAgentContinuation } from "./browser-agent-continuations.js";
+import { browserAgentContinuationCard, browserAgentContinuationKeyFromCardAction, buildBrowserAgentContinuationTask, clearBrowserAgentContinuation, getBrowserAgentContinuation, isBrowserAgentContinuationConfirmation, setBrowserAgentContinuation } from "./browser-agent-continuations.js";
 import { appendCapabilityAudit, auditCapability } from "./capability-audit.js";
 import { executeCapabilityTarget, type WorkflowStepExecutionEvent } from "./capability-executor.js";
 import { resolveExecutableCapabilityBinding } from "./executable-capability-bindings.js";
@@ -36,23 +36,128 @@ import { maskAppId, runningBotWithSameAppId } from "./bot-identity.js";
 import { selectLarkMessageTarget } from "./lark-message-router.js";
 import { hasProcessedMessage, markProcessedMessage } from "./runtime-dedupe.js";
 import { hasCompleteModelProvider, hasMultimodalModelProvider } from "./model-providers.js";
-import type { AppConfig, BotConfig, BrowserAgentTaskRequest, BrowserAgentTaskResult, ChatMessage, CustomAppDeliveryRequest, CustomAppSummary, ImProviderId, LarkBotIdentity, RuntimeSnapshot, ScheduledTask, SessionTranscriptEvent, SkillSummary, SuiteSummary } from "./types.js";
+import type { AppConfig, BotConfig, BrowserAgentAuthenticationFlow, BrowserAgentTaskRequest, BrowserAgentTaskResult, ChatMessage, CustomAppDeliveryRequest, CustomAppSummary, ImProviderId, LarkBotIdentity, RuntimeSnapshot, ScheduledTask, SessionTranscriptEvent, SkillSummary, SuiteSummary } from "./types.js";
 
 function isContextualNoReply(text: string): boolean {
   return /^QFT_NO_REPLY\b/i.test(text.trim());
 }
 
+interface BrowserWorkflowContract {
+  skillName: string;
+  sessionKey?: string;
+  startUrl?: string;
+  postLoginUrl?: string;
+  locale?: string;
+  authenticationType?: string;
+  authenticationFlow?: BrowserAgentAuthenticationFlow;
+  requiresExternalAuth?: boolean;
+  persistSession?: boolean;
+  keepAliveForAuth?: boolean;
+  sendSummaryVideo?: boolean;
+  triggers: string[];
+  excludeTriggers: string[];
+}
+
+async function loadBrowserWorkflowContracts(skills: SkillSummary[]): Promise<BrowserWorkflowContract[]> {
+  const contracts = await Promise.all(skills.map(async (skill) => {
+    try {
+      const raw = JSON.parse(await readFile(path.join(path.dirname(skill.path), "browser-workflow.json"), "utf8")) as Record<string, unknown>;
+      const authentication = raw.authentication && typeof raw.authentication === "object" ? raw.authentication as Record<string, unknown> : {};
+      const output = raw.output && typeof raw.output === "object" && !Array.isArray(raw.output) ? raw.output as Record<string, unknown> : {};
+      const authenticationType = typeof authentication.type === "string" ? authentication.type.trim() : undefined;
+      const authenticationFlow = normalizeBrowserWorkflowAuthenticationFlow(authentication.flow)
+        ?? browserWorkflowAuthenticationTypeFlow(authenticationType)
+        ?? (authentication.requiresExternalAuth === true ? "external-wait" : authentication.requiresExternalAuth === false ? "credential-login" : undefined);
+      const contract: BrowserWorkflowContract = {
+        skillName: skill.name,
+        sessionKey: typeof raw.sessionKey === "string" ? raw.sessionKey.trim() : undefined,
+        startUrl: typeof raw.startUrl === "string" ? raw.startUrl.trim() : undefined,
+        postLoginUrl: typeof raw.postLoginUrl === "string" ? raw.postLoginUrl.trim() : undefined,
+        locale: typeof raw.locale === "string" ? raw.locale.trim() : undefined,
+        authenticationType,
+        authenticationFlow,
+        requiresExternalAuth: typeof authentication.requiresExternalAuth === "boolean"
+          ? authentication.requiresExternalAuth
+          : authenticationFlow === "external-wait" ? true : authenticationFlow ? false : undefined,
+        persistSession: typeof raw.persistSession === "boolean" ? raw.persistSession : undefined,
+        keepAliveForAuth: raw.keepAliveForAuth === true,
+        sendSummaryVideo: typeof output.sendSummaryVideo === "boolean" ? output.sendSummaryVideo : undefined,
+        triggers: Array.isArray(raw.triggers) ? raw.triggers.map(String).filter(Boolean) : [],
+        excludeTriggers: Array.isArray(raw.excludeTriggers) ? raw.excludeTriggers.map(String).filter(Boolean) : []
+      };
+      return contract;
+    } catch {
+      return null;
+    }
+  }));
+  return contracts.filter((contract): contract is BrowserWorkflowContract => Boolean(contract));
+}
+
+function matchingBrowserWorkflowContract(text: string, contracts: BrowserWorkflowContract[]): BrowserWorkflowContract | undefined {
+  const normalized = text.trim().toLowerCase();
+  if (!normalized) return undefined;
+  return contracts.find((contract) => {
+    if (contract.excludeTriggers.some((trigger) => trigger && normalized.includes(trigger.toLowerCase()))) return false;
+    return contract.triggers.some((trigger) => trigger && normalized.includes(trigger.toLowerCase()));
+  });
+}
+
+async function normalizeBrowserAgentTaskWithWorkflow(task: BrowserAgentTaskRequest, skills: SkillSummary[], text: string): Promise<BrowserAgentTaskRequest> {
+  const contract = matchingBrowserWorkflowContract(text, await loadBrowserWorkflowContracts(skills));
+  if (!contract) return task;
+  const contractDisablesExternalAuth = contract.authenticationFlow && contract.authenticationFlow !== "external-wait";
+  const disablesExternalAuth = (contractDisablesExternalAuth || contract.requiresExternalAuth === false) && task.requiresExternalAuth !== true && task.authenticationFlow !== "external-wait";
+  return {
+    ...task,
+    skillId: task.skillId ?? contract.skillName,
+    sessionKey: contract.sessionKey || task.sessionKey,
+    startUrl: task.startUrl ?? contract.startUrl,
+    authenticationType: task.authenticationType ?? contract.authenticationType,
+    authenticationFlow: task.authenticationFlow ?? contract.authenticationFlow,
+    requiresExternalAuth: task.requiresExternalAuth ?? contract.requiresExternalAuth,
+    persistSession: contract.persistSession ?? task.persistSession,
+    keepAlive: disablesExternalAuth ? false : task.keepAlive || contract.keepAliveForAuth,
+    sendSummaryVideo: task.sendSummaryVideo ?? contract.sendSummaryVideo,
+    locale: task.locale ?? contract.locale
+  };
+}
+
+function normalizeBrowserWorkflowAuthenticationFlow(value: unknown): BrowserAgentAuthenticationFlow | undefined {
+  const normalized = typeof value === "string" ? value.trim().toLowerCase() : "";
+  if (["none", "external-wait", "credential-login", "captcha-assisted", "otp-assisted", "manual-input", "custom"].includes(normalized)) {
+    return normalized as BrowserAgentAuthenticationFlow;
+  }
+  return undefined;
+}
+
+function browserWorkflowAuthenticationTypeFlow(authenticationType: string | undefined): BrowserAgentAuthenticationFlow | undefined {
+  const normalized = authenticationType?.trim().toLowerCase();
+  if (!normalized) return undefined;
+  if (/(qr|scan|oauth|sso|saml|external|wecom|wechat|企业微信|微信)/.test(normalized)) return "external-wait";
+  if (/(captcha|验证码)/.test(normalized)) return "captcha-assisted";
+  if (/(sms|otp|totp|mfa|2fa|短信|动态码|一次性)/.test(normalized)) return "otp-assisted";
+  if (/(manual|人工输入|用户输入)/.test(normalized)) return "manual-input";
+  if (/(username|password|credential|账号|密码)/.test(normalized)) return "credential-login";
+  return undefined;
+}
+
 function browserAgentResultNeedsLoginScreenshot(result: BrowserAgentTaskResult, task?: BrowserAgentTaskRequest): boolean {
   if (!result.session?.keptAlive) return false;
   if (task?.manualAuthContinuation) return false;
-  const text = [
-    task?.goal ?? "",
-    task?.startUrl ?? "",
-    result.summary,
-    result.session.browserMode,
-    ...result.screenshots.map((item) => item.caption)
-  ].join("\n");
-  return /扫码|二维码|登录|认证|授权|企业微信|微信登录|等待用户|等待.*扫码|login|qr|sign in|authenticate|authorization|oauth|sso/i.test(text);
+  return browserAgentResultLooksLikeManualAuthWait(result, task);
+}
+
+function browserAgentRuntimeKeepAliveTask(task: BrowserAgentTaskRequest): BrowserAgentTaskRequest {
+  if (task.persistSession === false || task.keepAlive === true) return task;
+  return { ...task, keepAlive: true };
+}
+
+function browserAgentContinuationSessionTask(task: BrowserAgentTaskRequest, result: BrowserAgentTaskResult): BrowserAgentTaskRequest {
+  if (!result.session?.key) return task;
+  return {
+    ...task,
+    keepAlive: true
+  };
 }
 
 interface MessageCursorRecord {
@@ -69,6 +174,7 @@ export class QuarkfanToolsRuntime extends EventEmitter {
   private processed = new Map<string, Set<string>>();
   private sessionStore = new SessionStore();
   private conversationTasks = new Map<string, Promise<void>>();
+  private browserAgentRuns = new Map<string, Promise<void>>();
   private reconnectTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private scheduledTaskTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private browserAgentRenewalTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -250,7 +356,7 @@ export class QuarkfanToolsRuntime extends EventEmitter {
         if (queued >= max) break;
         if (message.messageId === record.lastMessageId) continue;
         if (identity?.openId && message.senderId === identity.openId) continue;
-        this.routeLarkBotMessage(bot, message);
+        void this.routeLarkBotMessage(bot, message);
         queued += 1;
       }
     }
@@ -293,7 +399,7 @@ export class QuarkfanToolsRuntime extends EventEmitter {
     stream.on("message", (message: ChatMessage) => {
       const normalized = { ...message, provider: provider.id };
       if (provider.id === "lark") {
-        this.routeLarkBotMessage(bot, normalized);
+        void this.routeLarkBotMessage(bot, normalized);
         return;
       }
       void this.enqueueMessage(bot, normalized);
@@ -381,7 +487,7 @@ export class QuarkfanToolsRuntime extends EventEmitter {
     await writeFile(target, `${JSON.stringify(cursors, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
   }
 
-  private routeLarkBotMessage(sourceBot: BotConfig, message: ChatMessage): void {
+  private async routeLarkBotMessage(sourceBot: BotConfig, message: ChatMessage): Promise<void> {
     const bots = this.runningLarkBots();
     const decision = ownerDecision(message);
     if (decision) {
@@ -393,6 +499,17 @@ export class QuarkfanToolsRuntime extends EventEmitter {
         void this.enqueueMessage(ownerBot, message);
         return;
       }
+    }
+    const continuationBot = await this.browserAgentContinuationTarget(bots, message);
+    if (continuationBot) {
+      if (sourceBot.id !== continuationBot.id) {
+        void this.logger.write("info", "Browser Agent 续跑确认已跨 Bot 路由", `${sourceBot.name} -> ${continuationBot.name}`, continuationBot.id);
+      } else {
+        void this.logger.write("info", "Browser Agent 续跑确认已直通路由", message.text, continuationBot.id);
+      }
+      void this.recordMessageCursor(continuationBot.id, message);
+      void this.enqueueMessage(continuationBot, message);
+      return;
     }
     const route = selectLarkMessageTarget(bots, message, this.botIdentities, true);
     if (!route.bot) {
@@ -454,6 +571,16 @@ export class QuarkfanToolsRuntime extends EventEmitter {
     }
     void this.recordMessageCursor(route.bot.id, message);
     void this.enqueueMessage(route.bot, message);
+  }
+
+  private async browserAgentContinuationTarget(bots: BotConfig[], message: ChatMessage): Promise<BotConfig | null> {
+    if (!isBrowserAgentContinuationConfirmation(message.text)) return null;
+    const key = browserAgentContinuationKeyFromCardAction(message.raw) || conversationKey(message);
+    const matches: BotConfig[] = [];
+    for (const bot of bots) {
+      if (await getBrowserAgentContinuation(bot, key)) matches.push(bot);
+    }
+    return matches.length === 1 ? matches[0] : null;
   }
 
   private scheduleReconnect(bot: BotConfig): void {
@@ -587,30 +714,42 @@ export class QuarkfanToolsRuntime extends EventEmitter {
           await completeEscalation(bot, decision.id);
           try {
             let earlyLoginScreenshotSent = false;
-            const browserResult = await runBrowserAgentTask(this.config, resume.task, {
+            const runtimeTask = browserAgentRuntimeKeepAliveTask(resume.task);
+            const browserResult = await this.runTrackedBrowserAgentTask(runtimeTask, {
               bot,
               workspace: resume.workspace,
+              conversationKey: resume.conversationKey,
               keepAliveExpiresAt: grant.expiresAt,
               onEarlyLoginScreenshot: async (screenshot) => {
-                await this.sendBrowserAgentLoginScreenshot(bot, escalation.messageId, { screenshots: [screenshot], session: { key: "early", profileDir: "", keptAlive: true }, summary: resume.task.goal, status: "success", steps: [], artifactsDir: "" }, resume.task);
+                await this.recordBrowserAgentContinuation(bot, {
+                  messageId: escalation.messageId,
+                  text: resume.originalUserText ?? resume.task.goal
+                }, runtimeTask, resume.workspace, resume.approvalScope, {
+                  conversationKey: resume.conversationKey,
+                  originalUserText: resume.originalUserText
+                }, grant.expiresAt, "early-login");
+                await this.sendBrowserAgentLoginScreenshot(bot, escalation.messageId, { screenshots: [screenshot], session: { key: "early", profileDir: "", keptAlive: true, keepAliveExpiresAt: grant.expiresAt }, summary: runtimeTask.goal, status: "success", steps: [], artifactsDir: "" }, runtimeTask);
+                await this.sendBrowserAgentContinuationCard(bot, escalation.messageId, runtimeTask, resume.conversationKey);
                 earlyLoginScreenshotSent = true;
               }
             });
             await this.scheduleBrowserAgentKeepAliveRenewal(bot, escalation, resume.approvalScope, browserResult, grant);
-            const loginScreenshotSent = earlyLoginScreenshotSent || await this.sendBrowserAgentLoginScreenshot(bot, escalation.messageId, browserResult, resume.task);
-            const summaryVideoSent = await this.sendBrowserAgentSummaryVideo(bot, escalation.messageId, browserResult);
-            const actionApprovalReply = await this.requestBrowserAgentActionApproval(bot, escalation, resume.task, resume.workspace, resume.approvalScope, browserResult, {
+            const loginScreenshotSent = earlyLoginScreenshotSent || await this.sendBrowserAgentLoginScreenshot(bot, escalation.messageId, browserResult, runtimeTask);
+            if (loginScreenshotSent && !earlyLoginScreenshotSent) await this.sendBrowserAgentContinuationCard(bot, escalation.messageId, runtimeTask, resume.conversationKey);
+            const summaryVideoSuppressed = loginScreenshotSent || !this.shouldSendBrowserAgentSummaryVideo(runtimeTask, browserResult);
+            const summaryVideoSent = summaryVideoSuppressed ? false : await this.sendBrowserAgentSummaryVideo(bot, escalation.messageId, browserResult);
+            const actionApprovalReply = await this.requestBrowserAgentActionApproval(bot, escalation, runtimeTask, resume.workspace, resume.approvalScope, browserResult, {
               conversationKey: resume.conversationKey,
               originalUserText: resume.originalUserText
             });
             await this.updateBrowserAgentContinuation(bot, {
               messageId: escalation.messageId,
               text: resume.originalUserText ?? resume.task.goal
-            }, resume.task, resume.workspace, resume.approvalScope, browserResult, {
+            }, runtimeTask, resume.workspace, resume.approvalScope, browserResult, {
               conversationKey: resume.conversationKey,
               originalUserText: resume.originalUserText
             });
-            const finalReply = formatBrowserAgentResult(browserResult, { summaryVideoSent, loginScreenshotSent });
+            const finalReply = formatBrowserAgentResult(browserResult, { summaryVideoSent, loginScreenshotSent, summaryVideoSuppressed });
             await this.replyToMessage(bot, escalation.messageId, [finalReply, actionApprovalReply].filter(Boolean).join("\n"));
             await this.logger.write("success", "Owner 通过后已继续执行浏览器 Agent", `${decision.id} / ${browserResult.summary}`, bot.id);
           } catch (error) {
@@ -621,22 +760,34 @@ export class QuarkfanToolsRuntime extends EventEmitter {
           return;
         }
         if (escalation.resume?.kind === "browser-agent" && isOwnerRejectResponse(decision.response) && browserAgentUsesVisibleBrowser(escalation.resume.task)) {
-          const fallbackTask = browserAgentHeadlessFallbackTask(escalation.resume.task);
+          const resume = escalation.resume;
+          const fallbackTask = browserAgentHeadlessFallbackTask(resume.task);
           await this.replyToMessage(bot, message.messageId, `已拒绝请求 ${decision.id} 的可见浏览器授权，我会改用无头浏览器模式继续尝试。`);
           await this.replyToMessage(bot, escalation.messageId, `Owner 未允许本次任务拉起可见浏览器，我将改用无头浏览器模式继续执行。`);
           await completeEscalation(bot, decision.id);
           try {
             let earlyLoginScreenshotSent = false;
-            const browserResult = await runBrowserAgentTask(this.config, fallbackTask, {
+            const browserResult = await this.runTrackedBrowserAgentTask(fallbackTask, {
               bot,
-              workspace: escalation.resume.workspace,
+              workspace: resume.workspace,
+              conversationKey: resume.conversationKey,
               onEarlyLoginScreenshot: async (screenshot) => {
+                await this.recordBrowserAgentContinuation(bot, {
+                  messageId: escalation.messageId,
+                  text: resume.originalUserText ?? fallbackTask.goal
+                }, fallbackTask, resume.workspace, resume.approvalScope, {
+                  conversationKey: resume.conversationKey,
+                  originalUserText: resume.originalUserText
+                }, undefined, "early-login");
                 await this.sendBrowserAgentLoginScreenshot(bot, escalation.messageId, { screenshots: [screenshot], session: { key: "early", profileDir: "", keptAlive: true }, summary: fallbackTask.goal, status: "success", steps: [], artifactsDir: "" }, fallbackTask);
+                await this.sendBrowserAgentContinuationCard(bot, escalation.messageId, fallbackTask, resume.conversationKey);
                 earlyLoginScreenshotSent = true;
               }
             });
             const loginScreenshotSent = earlyLoginScreenshotSent || await this.sendBrowserAgentLoginScreenshot(bot, escalation.messageId, browserResult, fallbackTask);
-            const summaryVideoSent = await this.sendBrowserAgentSummaryVideo(bot, escalation.messageId, browserResult);
+            if (loginScreenshotSent && !earlyLoginScreenshotSent) await this.sendBrowserAgentContinuationCard(bot, escalation.messageId, fallbackTask, escalation.resume.conversationKey);
+            const summaryVideoSuppressed = loginScreenshotSent || !this.shouldSendBrowserAgentSummaryVideo(fallbackTask, browserResult);
+            const summaryVideoSent = summaryVideoSuppressed ? false : await this.sendBrowserAgentSummaryVideo(bot, escalation.messageId, browserResult);
             await this.updateBrowserAgentContinuation(bot, {
               messageId: escalation.messageId,
               text: escalation.resume.originalUserText ?? fallbackTask.goal
@@ -646,7 +797,7 @@ export class QuarkfanToolsRuntime extends EventEmitter {
             });
             const finalReply = [
               "Owner 未允许拉起可见浏览器，已改用无头浏览器模式继续。",
-              formatBrowserAgentResult(browserResult, { summaryVideoSent, loginScreenshotSent })
+              formatBrowserAgentResult(browserResult, { summaryVideoSent, loginScreenshotSent, summaryVideoSuppressed })
             ].join("\n");
             await this.replyToMessage(bot, escalation.messageId, finalReply);
             await this.logger.write("success", "Owner 拒绝可见浏览器后已降级无头执行 Browser Agent", `${decision.id} / ${browserResult.summary}`, bot.id);
@@ -691,17 +842,19 @@ export class QuarkfanToolsRuntime extends EventEmitter {
         return;
       }
       if (isBrowserAgentContinuationConfirmation(message.text)) {
-        const pendingBrowserContinuation = await getBrowserAgentContinuation(bot, key);
+        const continuationKey = browserAgentContinuationKeyFromCardAction(message.raw) || key;
+        const pendingBrowserContinuation = await getBrowserAgentContinuation(bot, continuationKey);
         if (pendingBrowserContinuation) {
+          await clearBrowserAgentContinuation(bot, continuationKey);
           const continuationTask = buildBrowserAgentContinuationTask(pendingBrowserContinuation, message);
           const finalReply = await this.handleBrowserAgentTask(bot, message, continuationTask, pendingBrowserContinuation.workspace, {
-            conversationKey: key,
+            conversationKey: continuationKey,
             originalUserText: pendingBrowserContinuation.originalUserText
           });
-          await this.replyToMessage(bot, message.messageId, finalReply);
+          await this.replyToMessage(bot, pendingBrowserContinuation.sourceMessageId || message.messageId, finalReply);
           await this.copyFinalReplyToDeliveryRoutes(bot, finalReply);
           pushSessionEvent({ type: "reply", title: "Browser Agent 扫码续跑", body: finalReply });
-          await this.logger.write("info", "Browser Agent 已按扫码确认续跑", `${key} / ${pendingBrowserContinuation.task.goal}`, bot.id);
+          await this.logger.write("info", "Browser Agent 已按扫码确认续跑", `${continuationKey} / ${pendingBrowserContinuation.task.goal}`, bot.id);
           return;
         }
       }
@@ -813,14 +966,15 @@ export class QuarkfanToolsRuntime extends EventEmitter {
         await this.logger.write("info", "已创建待确认下载任务", `${task.id} / ${deferred.summary}`, bot.id);
       } else if (browserTask) {
         const browserWorkspace = path.join(workspaceRoot(), "bots", bot.id, "sessions", workspaceSessionId(key));
+        const workflowBrowserTask = await normalizeBrowserAgentTaskWithWorkflow(browserTask, botSkills, `${originalUserText}\n${browserTask.goal}\n${browserTask.startUrl ?? ""}`);
         const contextualBrowserTask = {
-          ...browserTask,
-          source: browserTask.source === "manual" ? "agent" as const : browserTask.source,
+          ...workflowBrowserTask,
+          source: workflowBrowserTask.source === "manual" ? "agent" as const : workflowBrowserTask.source,
           requester: {
-            ...browserTask.requester,
-            chatId: browserTask.requester?.chatId ?? message.chatId,
-            senderId: browserTask.requester?.senderId ?? message.senderId,
-            messageId: browserTask.requester?.messageId ?? message.messageId
+            ...workflowBrowserTask.requester,
+            chatId: workflowBrowserTask.requester?.chatId ?? message.chatId,
+            senderId: workflowBrowserTask.requester?.senderId ?? message.senderId,
+            messageId: workflowBrowserTask.requester?.messageId ?? message.messageId
           }
         };
         finalReply = await this.handleBrowserAgentTask(bot, message, contextualBrowserTask, browserWorkspace, {
@@ -1457,6 +1611,40 @@ export class QuarkfanToolsRuntime extends EventEmitter {
     }
   }
 
+  private async runTrackedBrowserAgentTask(task: BrowserAgentTaskRequest, options: {
+    bot: BotConfig;
+    workspace: string;
+    conversationKey?: string;
+    keepAliveExpiresAt?: string;
+    onEarlyLoginScreenshot?: (screenshot: BrowserAgentTaskResult["screenshots"][number]) => Promise<void>;
+  }): Promise<BrowserAgentTaskResult> {
+    const runKey = options.conversationKey ? `${options.bot.id}:${options.conversationKey}` : "";
+    if (runKey && task.manualAuthContinuation) {
+      const activeRun = this.browserAgentRuns.get(runKey);
+      if (activeRun) {
+        await this.logger.write("info", "Browser Agent 扫码确认等待原任务释放会话", options.conversationKey ?? "", options.bot.id);
+        const released = await Promise.race([
+          activeRun.then(() => true, () => true),
+          new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 5_000))
+        ]);
+        if (!released) {
+          await this.logger.write("warn", "Browser Agent 扫码确认等待原任务释放超时，继续复用保活会话", options.conversationKey ?? "", options.bot.id);
+        }
+      }
+    }
+    const browserRun = runBrowserAgentTask(this.config, task, {
+      bot: options.bot,
+      workspace: options.workspace,
+      keepAliveExpiresAt: options.keepAliveExpiresAt,
+      onEarlyLoginScreenshot: options.onEarlyLoginScreenshot
+    });
+    const trackedRun = browserRun.then(() => undefined, () => undefined);
+    if (runKey) this.browserAgentRuns.set(runKey, trackedRun);
+    return await browserRun.finally(() => {
+      if (runKey && this.browserAgentRuns.get(runKey) === trackedRun) this.browserAgentRuns.delete(runKey);
+    });
+  }
+
   private async handleBrowserAgentTask(bot: BotConfig, message: ChatMessage, requestedTask: import("./types.js").BrowserAgentTaskRequest, workspace: string, options: { conversationKey?: string; originalUserText?: string } = {}): Promise<string> {
     const ref = botCapabilityRefs(bot).find((item) => item.enabled && item.kind === "runtime" && item.id === BROWSER_AGENT_CAPABILITY_ID);
     if (!ref || ref.policy?.allowAgentUse === false) {
@@ -1475,7 +1663,8 @@ export class QuarkfanToolsRuntime extends EventEmitter {
     }
     let activeGrant: OwnerApprovalGrant | null = null;
     let approvalScope = browserAgentApprovalScope(bot, message, task);
-    if (browserAgentRequiresOwnerApproval(task) || ref.policy?.requireOwnerApproval) {
+    const policyRequiresOwnerApproval = ref.policy?.requireOwnerApproval && !task.manualAuthContinuation && !task.approvalContinuation;
+    if (browserAgentRequiresOwnerApproval(task) || policyRequiresOwnerApproval) {
       activeGrant = await getValidOwnerApprovalGrant(bot, approvalScope);
       if (activeGrant) {
         await this.logger.write("info", "Browser Agent 命中 Owner 免审批窗口", `${activeGrant.requestId} / 有效至 ${activeGrant.expiresAt}`, bot.id);
@@ -1504,21 +1693,27 @@ export class QuarkfanToolsRuntime extends EventEmitter {
       }
     }
     let earlyLoginScreenshotSent = false;
-    const browserResult = await runBrowserAgentTask(this.config, task, {
+    const runtimeTask = activeGrant ? browserAgentRuntimeKeepAliveTask(task) : task;
+    const browserResult = await this.runTrackedBrowserAgentTask(runtimeTask, {
       bot,
       workspace,
+      conversationKey: options.conversationKey,
       keepAliveExpiresAt: activeGrant?.expiresAt,
       onEarlyLoginScreenshot: async (screenshot) => {
-        await this.sendBrowserAgentLoginScreenshot(bot, message.messageId, { screenshots: [screenshot], session: { key: "early", profileDir: "", keptAlive: true }, summary: task.goal, status: "success", steps: [], artifactsDir: "" }, task);
+        await this.recordBrowserAgentContinuation(bot, message, runtimeTask, workspace, approvalScope, options, activeGrant?.expiresAt, "early-login");
+        await this.sendBrowserAgentLoginScreenshot(bot, message.messageId, { screenshots: [screenshot], session: { key: "early", profileDir: "", keptAlive: true, keepAliveExpiresAt: activeGrant?.expiresAt }, summary: runtimeTask.goal, status: "success", steps: [], artifactsDir: "" }, runtimeTask);
+        await this.sendBrowserAgentContinuationCard(bot, message.messageId, runtimeTask, options.conversationKey);
         earlyLoginScreenshotSent = true;
       }
     });
     await this.scheduleBrowserAgentKeepAliveRenewal(bot, message, approvalScope, browserResult, activeGrant);
-    const loginScreenshotSent = earlyLoginScreenshotSent || await this.sendBrowserAgentLoginScreenshot(bot, message.messageId, browserResult, task);
-    const summaryVideoSent = await this.sendBrowserAgentSummaryVideo(bot, message.messageId, browserResult);
-    const actionApprovalReply = await this.requestBrowserAgentActionApproval(bot, message, task, workspace, approvalScope, browserResult, options);
-    await this.updateBrowserAgentContinuation(bot, message, task, workspace, approvalScope, browserResult, options);
-    return [formatBrowserAgentResult(browserResult, { summaryVideoSent, loginScreenshotSent }), actionApprovalReply].filter(Boolean).join("\n");
+    const loginScreenshotSent = earlyLoginScreenshotSent || await this.sendBrowserAgentLoginScreenshot(bot, message.messageId, browserResult, runtimeTask);
+    if (loginScreenshotSent && !earlyLoginScreenshotSent) await this.sendBrowserAgentContinuationCard(bot, message.messageId, runtimeTask, options.conversationKey);
+    const summaryVideoSuppressed = loginScreenshotSent || !this.shouldSendBrowserAgentSummaryVideo(runtimeTask, browserResult);
+    const summaryVideoSent = summaryVideoSuppressed ? false : await this.sendBrowserAgentSummaryVideo(bot, message.messageId, browserResult);
+    const actionApprovalReply = await this.requestBrowserAgentActionApproval(bot, message, runtimeTask, workspace, approvalScope, browserResult, options);
+    await this.updateBrowserAgentContinuation(bot, message, runtimeTask, workspace, approvalScope, browserResult, options);
+    return [formatBrowserAgentResult(browserResult, { summaryVideoSent, loginScreenshotSent, summaryVideoSuppressed }), actionApprovalReply].filter(Boolean).join("\n");
   }
 
   private async requestBrowserAgentActionApproval(
@@ -1530,6 +1725,7 @@ export class QuarkfanToolsRuntime extends EventEmitter {
     result: BrowserAgentTaskResult,
     options: { conversationKey?: string; originalUserText?: string } = {}
   ): Promise<string | null> {
+    if (browserAgentResultLooksLikeManualAuthWait(result, task)) return null;
     const checkpoint = browserAgentApprovalCheckpoint(result, task);
     if (!checkpoint) return null;
     const ownerError = validateOwnerRecipient(bot);
@@ -1572,22 +1768,36 @@ export class QuarkfanToolsRuntime extends EventEmitter {
   ): Promise<void> {
     if (!options.conversationKey) return;
     if (browserAgentResultNeedsLoginScreenshot(result, task) && result.session?.keptAlive) {
-      const existing = await getBrowserAgentContinuation(bot, options.conversationKey);
-      const continuationTask = /用户已确认.*(扫码|认证|登录).*完成|扫码.*完成.*继续|已登录.*继续/i.test(task.goal);
-      await setBrowserAgentContinuation(bot, {
-        conversationKey: options.conversationKey,
-        task: continuationTask && existing?.task ? existing.task : task,
-        workspace,
-        approvalScope,
-        originalUserText: continuationTask && existing?.originalUserText ? existing.originalUserText : options.originalUserText ?? message.text,
-        sourceMessageId: message.messageId,
-        updatedAt: new Date().toISOString(),
-        expiresAt: result.session.keepAliveExpiresAt
-      });
-      await this.logger.write("info", "Browser Agent 已记录扫码续跑状态", `${options.conversationKey} / ${result.session.key}`, bot.id);
+      await this.recordBrowserAgentContinuation(bot, message, browserAgentContinuationSessionTask(task, result), workspace, approvalScope, options, result.session.keepAliveExpiresAt, result.session.key);
     } else {
       await clearBrowserAgentContinuation(bot, options.conversationKey);
     }
+  }
+
+  private async recordBrowserAgentContinuation(
+    bot: BotConfig,
+    message: Pick<ChatMessage, "messageId" | "text">,
+    task: BrowserAgentTaskRequest,
+    workspace: string,
+    approvalScope: string,
+    options: { conversationKey?: string; originalUserText?: string } = {},
+    expiresAt?: string,
+    sessionKey = "unknown"
+  ): Promise<void> {
+    if (!options.conversationKey) return;
+    const existing = await getBrowserAgentContinuation(bot, options.conversationKey);
+    const continuationTask = /用户已确认.*(扫码|认证|登录).*完成|扫码.*完成.*继续|已登录.*继续/i.test(task.goal);
+    await setBrowserAgentContinuation(bot, {
+      conversationKey: options.conversationKey,
+      task: continuationTask && existing?.task ? existing.task : task,
+      workspace,
+      approvalScope,
+      originalUserText: continuationTask && existing?.originalUserText ? existing.originalUserText : options.originalUserText ?? message.text,
+      sourceMessageId: message.messageId,
+      updatedAt: new Date().toISOString(),
+      expiresAt
+    });
+    await this.logger.write("info", "Browser Agent 已记录扫码续跑状态", `${options.conversationKey} / ${sessionKey}`, bot.id);
   }
 
   private async sendBrowserAgentLoginScreenshot(bot: BotConfig, messageId: string, result: BrowserAgentTaskResult, task?: BrowserAgentTaskRequest): Promise<boolean> {
@@ -1601,6 +1811,18 @@ export class QuarkfanToolsRuntime extends EventEmitter {
       return true;
     } catch (error) {
       await this.logger.write("warn", "Browser Agent 扫码截图发送失败", String(error), bot.id);
+      return false;
+    }
+  }
+
+  private async sendBrowserAgentContinuationCard(bot: BotConfig, messageId: string, task: BrowserAgentTaskRequest, conversationKey?: string): Promise<boolean> {
+    if (primaryProvider(bot) !== "lark") return false;
+    try {
+      await replyCardToMessage(bot, messageId, browserAgentContinuationCard(task, conversationKey));
+      await this.logger.write("success", "Browser Agent 扫码续跑卡片已发送", messageId, bot.id);
+      return true;
+    } catch (error) {
+      await this.logger.write("warn", "Browser Agent 扫码续跑卡片发送失败", String(error), bot.id);
       return false;
     }
   }
@@ -1623,6 +1845,15 @@ export class QuarkfanToolsRuntime extends EventEmitter {
       await this.logger.write("warn", "Browser Agent 操作过程视频发送失败", String(error), bot.id);
       return false;
     }
+  }
+
+  private shouldSendBrowserAgentSummaryVideo(task: BrowserAgentTaskRequest, result: BrowserAgentTaskResult): boolean {
+    if (task.sendSummaryVideo === false) return false;
+    if (result.status === "failed" || result.status === "unavailable") return false;
+    if (/browser-use\s*(没有返回最终文本结果|task finished without a final result)|Expected tool use in response but none found/i.test([result.summary, result.error ?? ""].join("\n"))) {
+      return false;
+    }
+    return task.sendSummaryVideo === true || result.status === "success" || result.status === "completed" || result.status === "needs-approval";
   }
 
   private async scheduleBrowserAgentKeepAliveRenewal(
@@ -1673,7 +1904,7 @@ export class QuarkfanToolsRuntime extends EventEmitter {
         `Bot「${bot.name}」的浏览器 Agent 会话即将到达授权保活周期。`,
         `浏览器会话：${session.key}`,
         `当前授权有效至：${expiresLabel}`,
-        "通过后将继续保持一个同等周期，便于扫码登录、人工授权和多轮操作继续复用状态；拒绝后将关闭该浏览器会话。"
+        "通过后将继续保持一个同等周期，便于扫码登录、人工授权和多轮操作继续复用状态；拒绝后将关闭该浏览器会话。若暂不处理，授权窗口会过期，但浏览器工作台和登录 profile 会保留，后续任务需要重新审批后再复用。"
       ].join("\n")
     }, message, {
       kind: "browser-agent-renewal",
@@ -1685,35 +1916,10 @@ export class QuarkfanToolsRuntime extends EventEmitter {
     try {
       await this.sendOwnerEscalation(bot, pending);
       await this.logger.write("info", "已向 Owner 发送 Browser Agent 保活续期请求", `${pending.id} / ${session.key}`, bot.id);
-      const closeDelayMs = Math.max(1000, Date.parse(session.keepAliveExpiresAt) - Date.now() + 30_000);
-      setTimeout(() => {
-        void this.closeExpiredBrowserAgentSession(bot, pending.id, approvalScope, session, grant);
-      }, closeDelayMs);
     } catch (error) {
       await completeEscalation(bot, pending.id);
       await this.logger.write("error", "Browser Agent 保活续期请求发送失败", String(error), bot.id);
     }
-  }
-
-  private async closeExpiredBrowserAgentSession(
-    bot: BotConfig,
-    pendingId: string,
-    approvalScope: string,
-    session: NonNullable<BrowserAgentTaskResult["session"]>,
-    previousGrant: OwnerApprovalGrant
-  ): Promise<void> {
-    const stillPending = await getEscalation(bot, pendingId);
-    if (!stillPending) return;
-    const currentGrant = await getValidOwnerApprovalGrant(bot, approvalScope);
-    if (currentGrant && currentGrant.expiresAt !== previousGrant.expiresAt) return;
-    await this.closeBrowserAgentSession(session.pid);
-    await this.updateBrowserAgentSessionMetadata(session.metadataPath, {
-      keptAlive: false,
-      closedAt: new Date().toISOString(),
-      closedReason: "owner-renewal-timeout"
-    });
-    await completeEscalation(bot, pendingId);
-    await this.logger.write("info", "Browser Agent 保活授权到期未续期，已关闭会话", session.key, bot.id);
   }
 
   private async handleBrowserAgentRenewalDecision(bot: BotConfig, message: ChatMessage, escalation: PendingEscalation, response: string): Promise<void> {

@@ -74,10 +74,49 @@ test("discovers built-in yld365 oms assistant skill", async () => {
   assert.match(skillText, /用户明确要求.*managed-browser/s);
   assert.match(skillText, /Owner/);
   assert.match(skillText, /操作过程视频/);
+  const workflow = JSON.parse(await readFile(path.resolve("builtin-skills/yld365-oms-assistant/browser-workflow.json"), "utf8"));
+  assert.equal(workflow.authentication.type, "qr-or-manual");
+  assert.equal(workflow.authentication.flow, "external-wait");
+  assert.equal(workflow.keepAliveForAuth, true);
   const menuReference = await readFile(path.resolve("builtin-skills/yld365-oms-assistant/knowledge/menu-structure-reference.md"), "utf8");
   assert.match(menuReference, /a\.yld365\.cn\/welcome/);
   assert.match(menuReference, /实际页面.*为准/);
   assert.match(menuReference, /会员|订单|商品|权限/);
+});
+
+test("discovers built-in yld365 mobiao assistant skill", async () => {
+  const skills = await discoverSkills();
+  const mobiao = skills.find((skill) => skill.name === "yld365-mobiao-assistant");
+  assert.ok(mobiao);
+  assert.equal(mobiao.source, "builtin");
+  assert.match(mobiao.description, /魔表|魔介魔数据|f-admin\.yld365\.cn/);
+  const skillText = await readFile(path.resolve("builtin-skills/yld365-mobiao-assistant/SKILL.md"), "utf8");
+  assert.match(skillText, /https:\/\/f-admin\.yld365\.cn\/login/);
+  assert.match(skillText, /魔表/);
+  assert.match(skillText, /魔介魔数据/);
+  assert.match(skillText, /在线表单管理系统/);
+  assert.match(skillText, /用户名.*密码/s);
+  assert.match(skillText, /只用于本次/);
+  assert.match(skillText, /验证码/);
+  assert.match(skillText, /不要单独访问验证码图片地址/);
+  assert.match(skillText, /不要刷新页面来取验证码/);
+  assert.match(skillText, /最多尝试 3 次/);
+  assert.match(skillText, /browserMode":"isolated/);
+  assert.match(skillText, /用户没有明确要求可见浏览器.*绝对不要输出/s);
+  assert.match(skillText, /yld365-oms-assistant/);
+  assert.match(skillText, /Owner/);
+  assert.match(skillText, /sendSummaryVideo":false/);
+  assert.match(skillText, /不要主动要求 Runtime 发送操作过程视频/);
+  const workflow = JSON.parse(await readFile(path.resolve("builtin-skills/yld365-mobiao-assistant/browser-workflow.json"), "utf8"));
+  assert.equal(workflow.defaultBrowserMode, "isolated");
+  assert.equal(workflow.sessionKey, "yld365-mobiao");
+  assert.equal(workflow.sessionIdentity.type, "business-workbench");
+  assert.equal(workflow.authentication.type, "username-password-captcha");
+  assert.equal(workflow.authentication.flow, "captcha-assisted");
+  assert.ok(workflow.triggers.includes("魔表"));
+  assert.ok(workflow.excludeTriggers.includes("a.yld365.cn"));
+  assert.equal(workflow.output.sendSummaryVideo, false);
+  assert.equal(workflow.output.hideLocalPaths, true);
 });
 
 test("resolves local skill import conflicts by keeping or overwriting", async () => {

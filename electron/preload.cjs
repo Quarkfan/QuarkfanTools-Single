@@ -50,6 +50,7 @@ contextBridge.exposeInMainWorld("quarkfanTools", {
   syncSkillMarket: () => ipcRenderer.invoke("skills:market-sync"),
   removeLocalSkill: (name) => ipcRenderer.invoke("skills:remove-local", name),
   loginLarkUser: (botId) => ipcRenderer.invoke("lark:login-user", botId),
+  larkUserAuthStatus: (botId) => ipcRenderer.invoke("lark:user-auth-status", botId),
   larkChatList: (botId) => ipcRenderer.invoke("lark:chat-list", botId),
   initWeComCli: (botId) => ipcRenderer.invoke("wecom:init", botId),
   weComChatList: (botId) => ipcRenderer.invoke("wecom:chat-list", botId),

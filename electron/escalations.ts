@@ -105,8 +105,19 @@ function sanitizeBrowserAgentSummary(summary: string): string {
     .trim();
 }
 
-export function formatBrowserAgentResult(result: import("./types.js").BrowserAgentTaskResult, options: { summaryVideoSent?: boolean; loginScreenshotSent?: boolean } = {}): string {
-  const screenshotLine = result.summaryVideo
+export function formatBrowserAgentResult(result: import("./types.js").BrowserAgentTaskResult, options: { summaryVideoSent?: boolean; loginScreenshotSent?: boolean; summaryVideoSuppressed?: boolean } = {}): string {
+  if (options.loginScreenshotSent && result.status !== "unavailable") {
+    return [
+      "扫码/登录截图已发送。",
+      "请完成扫码或人工认证后，点击消息卡片里的“扫码/登录完成后继续”。",
+      result.session?.keptAlive && result.session.keepAliveExpiresAt ? `本次认证等待有效至：${new Date(result.session.keepAliveExpiresAt).toLocaleString("zh-CN")}` : ""
+    ].filter(Boolean).join("\n");
+  }
+  const screenshotLine = options.summaryVideoSuppressed
+    ? result.screenshots.length
+      ? `已记录 ${result.screenshots.length} 个过程画面。`
+      : ""
+    : result.summaryVideo
     ? options.summaryVideoSent
       ? "操作过程视频已发送。"
       : "操作过程视频已生成，但自动发送失败；本次先返回文字结果。"

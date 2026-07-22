@@ -141,7 +141,9 @@ async function sessionSize(botId: string, key: string, record: SessionRecord): P
 }
 
 async function removeSession(botId: string, key: string, record: SessionRecord): Promise<void> {
-  await rm(path.join(workspaceRoot(), "bots", botId, "sessions", workspaceSessionId(key)), { recursive: true, force: true });
+  const workspace = path.join(workspaceRoot(), "bots", botId, "sessions", workspaceSessionId(key));
+  await closeBrowserAgentSessionsUnder(workspace, "storage-session-cleanup");
+  await rm(workspace, { recursive: true, force: true });
   await removeMatching(path.join(stateRoot(), "bots", botId, "claude-home"), record.sessionId);
   for (const messageId of record.messageIds ?? []) {
     await rm(path.join(stateRoot(), "bots", botId, "messages", messageId), { recursive: true, force: true });
@@ -150,6 +152,7 @@ async function removeSession(botId: string, key: string, record: SessionRecord):
 
 export async function clearAllSessionStorage(): Promise<void> {
   for (const botId of await botIds()) {
+    await closeBrowserAgentSessionsUnder(path.join(workspaceRoot(), "bots", botId), "storage-all-cleanup");
     await Promise.all([
       rm(path.join(stateRoot(), "bots", botId, "messages"), { recursive: true, force: true }),
       rm(path.join(stateRoot(), "bots", botId, "claude-home"), { recursive: true, force: true }),
@@ -314,4 +317,59 @@ async function removeMatching(root: string, needle: string): Promise<void> {
       await removeMatching(target, needle);
     }
   }
+}
+
+async function closeBrowserAgentSessionsUnder(root: string, reason: string): Promise<void> {
+  const sessionFiles = await browserAgentSessionFiles(root);
+  await Promise.all(sessionFiles.map((target) => closeBrowserAgentSessionMetadata(target, reason)));
+}
+
+async function browserAgentSessionFiles(root: string): Promise<string[]> {
+  const result: string[] = [];
+  const visit = async (current: string): Promise<void> => {
+    for (const entry of await readdir(current, { withFileTypes: true }).catch(() => [])) {
+      const target = path.join(current, entry.name);
+      if (entry.isDirectory()) {
+        await visit(target);
+      } else if (entry.name === "session.json" && target.includes(`${path.sep}.browser-agent-sessions${path.sep}`)) {
+        result.push(target);
+      }
+    }
+  };
+  await visit(root);
+  return result;
+}
+
+async function closeBrowserAgentSessionMetadata(target: string, reason: string): Promise<void> {
+  const metadata = await readBrowserAgentSessionMetadata(target);
+  if (!metadata) return;
+  const pid = Number(metadata.pid);
+  if (metadata.keptAlive === true && browserAgentMetadataBelongsToSession(target, metadata) && Number.isInteger(pid) && pid > 0) {
+    try {
+      process.kill(pid, "SIGTERM");
+    } catch {
+      // The browser may have already exited; cleanup should still remove storage.
+    }
+  }
+  await writeFile(target, `${JSON.stringify({
+    ...metadata,
+    keptAlive: false,
+    closedAt: new Date().toISOString(),
+    closedReason: reason
+  }, null, 2)}\n`, "utf8").catch(() => undefined);
+}
+
+async function readBrowserAgentSessionMetadata(target: string): Promise<Record<string, unknown> | null> {
+  try {
+    const parsed = JSON.parse(await readFile(target, "utf8")) as unknown;
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as Record<string, unknown> : null;
+  } catch {
+    return null;
+  }
+}
+
+function browserAgentMetadataBelongsToSession(target: string, metadata: Record<string, unknown>): boolean {
+  const sessionRoot = path.dirname(path.resolve(target));
+  const profileDir = typeof metadata.profileDir === "string" ? path.resolve(metadata.profileDir) : "";
+  return profileDir === path.join(sessionRoot, "profile") || profileDir.startsWith(`${sessionRoot}${path.sep}`);
 }

@@ -58,19 +58,19 @@ https://a.yld365.cn/login/login
 首次打开或重新获取二维码：
 
 ```text
-BROWSER_AGENT_TASK: {"goal":"访问赢丽多新零售商城 OMS 登录页 https://a.yld365.cn/login/login。确认页面是否出现企业微信扫码登录二维码或登录区域；如果出现二维码，截图记录，停留在二维码页面，并在结果中说明等待用户扫码认证，然后保持会话活跃等待用户回复“好了/已登录/认证成功”。如果二维码过期或页面异常，最多刷新或重新打开 3 次，每次截图说明当前状态。不要打开或操作飞书，不要尝试发送飞书消息，不要把截图保存为 PDF。默认使用中文界面和中文结果，不执行任何提交、修改、删除或导出动作。后续用户扫码完成后，必须复用同一会话继续原始用户需求。","startUrl":"https://a.yld365.cn/login/login","browserMode":"isolated","sessionKey":"oms:a.yld365.cn","persistSession":true,"keepAlive":true,"riskPolicy":"read-only","locale":"zh-CN","artifacts":["screenshots","steps"],"maxSteps":30}
+BROWSER_AGENT_TASK: {"goal":"访问赢丽多新零售商城 OMS 登录页 https://a.yld365.cn/login/login。确认页面是否出现企业微信扫码登录二维码或登录区域；如果出现二维码，截图记录，停留在二维码页面，并在结果中说明等待用户扫码认证，然后保持会话活跃等待用户回复“好了/已登录/认证成功”。如果二维码过期或页面异常，最多刷新或重新打开 3 次，每次截图说明当前状态。不要打开或操作飞书，不要尝试发送飞书消息，不要把截图保存为 PDF。默认使用中文界面和中文结果，不执行任何提交、修改、删除或导出动作。后续用户扫码完成后，必须复用同一会话继续原始用户需求。","startUrl":"https://a.yld365.cn/login/login","browserMode":"isolated","sessionKey":"yld365-oms","authenticationType":"qr-or-manual","authenticationFlow":"external-wait","persistSession":true,"keepAlive":true,"riskPolicy":"read-only","locale":"zh-CN","artifacts":["screenshots","steps"],"maxSteps":30}
 ```
 
 用户确认扫码完成后继续：
 
 ```text
-BROWSER_AGENT_TASK: {"goal":"用户已回复完成扫码或认证。继续复用赢丽多 OMS 会话，优先检查当前页面是否已进入登录成功后的首页 https://a.yld365.cn/welcome；如果仍停留在登录页或二维码页，等待 3 秒后再检查一次，若仍未登录成功则截图说明并停止；如果已进入首页或其它系统页面，观察左侧菜单、右侧页面、顶部标题和可见业务模块，结合 Skill knowledge/ 中的菜单参考文档定位用户指定任务入口。按用户原始需求进行只读查询、截图或检查；涉及保存、提交、删除、修改会员等级、导出敏感数据等敏感动作时，必须先截图展示账号信息、当前值、目标值和即将点击的按钮，并暂停等待 Owner 确认。完成后返回结论、实际菜单路径和操作过程视频，不要输出本机产物目录、截图路径、视频路径或本机文件地址。","startUrl":"https://a.yld365.cn/welcome","browserMode":"isolated","sessionKey":"oms:a.yld365.cn","persistSession":true,"keepAlive":true,"riskPolicy":"confirm-sensitive-actions","locale":"zh-CN","artifacts":["screenshots","steps"],"maxSteps":60}
+BROWSER_AGENT_TASK: {"goal":"用户已回复完成扫码或认证。继续复用赢丽多 OMS 会话，优先检查当前页面是否已进入登录成功后的首页 https://a.yld365.cn/welcome；如果仍停留在登录页或二维码页，等待 3 秒后再检查一次，若仍未登录成功则截图说明并停止；如果已进入首页或其它系统页面，观察左侧菜单、右侧页面、顶部标题和可见业务模块，结合 Skill knowledge/ 中的菜单参考文档定位用户指定任务入口。按用户原始需求进行只读查询、截图或检查；涉及保存、提交、删除、修改会员等级、导出敏感数据等敏感动作时，必须先截图展示账号信息、当前值、目标值和即将点击的按钮，并暂停等待 Owner 确认。完成后返回结论、实际菜单路径和操作过程视频，不要输出本机产物目录、截图路径、视频路径或本机文件地址。","startUrl":"https://a.yld365.cn/welcome","browserMode":"isolated","sessionKey":"yld365-oms","authenticationType":"qr-or-manual","authenticationFlow":"external-wait","persistSession":true,"keepAlive":true,"riskPolicy":"confirm-sensitive-actions","locale":"zh-CN","artifacts":["screenshots","steps"],"maxSteps":60}
 ```
 
 如果用户明确要求打开可见浏览器，例如“用内置浏览器打开 OMS”：
 
 ```text
-BROWSER_AGENT_TASK: {"goal":"用户明确要求使用可见浏览器打开赢丽多 OMS。访问 https://a.yld365.cn/login/login，检查二维码；如果看到二维码，截图并停留在二维码页面等待用户扫码；不要打开或操作飞书，不要尝试发送飞书消息，不要把截图保存为 PDF。保持会话等待认证，后续按用户要求操作。执行期间不要执行提交、修改、删除或导出敏感数据，敏感动作必须先暂停确认。","startUrl":"https://a.yld365.cn/login/login","browserMode":"managed-browser","sessionKey":"oms:a.yld365.cn","persistSession":true,"keepAlive":true,"riskPolicy":"confirm-sensitive-actions","locale":"zh-CN","artifacts":["screenshots","steps"],"maxSteps":60}
+BROWSER_AGENT_TASK: {"goal":"用户明确要求使用可见浏览器打开赢丽多 OMS。访问 https://a.yld365.cn/login/login，检查二维码；如果看到二维码，截图并停留在二维码页面等待用户扫码；不要打开或操作飞书，不要尝试发送飞书消息，不要把截图保存为 PDF。保持会话等待认证，后续按用户要求操作。执行期间不要执行提交、修改、删除或导出敏感数据，敏感动作必须先暂停确认。","startUrl":"https://a.yld365.cn/login/login","browserMode":"managed-browser","sessionKey":"yld365-oms","authenticationType":"qr-or-manual","authenticationFlow":"external-wait","persistSession":true,"keepAlive":true,"riskPolicy":"confirm-sensitive-actions","locale":"zh-CN","artifacts":["screenshots","steps"],"maxSteps":60}
 ```
 
 ## 终止条件

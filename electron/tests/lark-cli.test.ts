@@ -5,7 +5,7 @@ import test from "node:test";
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { normalizeLarkEvent } from "../lark-event.js";
 import { filterLarkEventStderr, isLarkEventSubscribeCommand, larkEventSubscribeArgs, larkUserLoginArgs } from "../lark-commands.js";
-import { getLarkBotIdentityFromOpenApi, larkRuntimeEnvironment, materializeLarkCachedFile, normalizeLarkConfigProfilesContent, parseLarkBotIdentity, removeMessageReaction, replyImageToMessage, replyToMessage, replyVideoToMessage, resolveLarkCommand, sendTextToChat, sendTextToUser } from "../lark-cli.js";
+import { getLarkBotIdentityFromOpenApi, larkRuntimeEnvironment, materializeLarkCachedFile, normalizeLarkConfigProfilesContent, parseLarkBotIdentity, parseLarkUserOAuthStatus, removeMessageReaction, replyCardToMessage, replyImageToMessage, replyToMessage, replyVideoToMessage, resolveLarkCommand, sendTextToChat, sendTextToUser } from "../lark-cli.js";
 import { selectLarkMessageTarget } from "../lark-message-router.js";
 import { messageTargetsBot } from "../message-target.js";
 import type { BotConfig, LarkBotIdentity } from "../types.js";
@@ -69,6 +69,46 @@ test("user login merges custom OAuth scopes", () => {
     "--no-wait",
     "--json"
   ]);
+});
+
+test("parses valid user OAuth status", () => {
+  assert.deepEqual(parseLarkUserOAuthStatus(JSON.stringify({
+    ok: true,
+    tokenStatus: "valid",
+    userName: "张三",
+    userOpenId: "ou_123",
+    expiresAt: "2026-07-23T01:00:00Z",
+    scopes: ["search:docs:read"]
+  })), {
+    tokenStatus: "valid",
+    userName: "张三",
+    userOpenId: "ou_123",
+    expiresAt: "2026-07-23T01:00:00Z",
+    scopes: ["search:docs:read"],
+    message: undefined
+  });
+});
+
+test("parses expired user OAuth status", () => {
+  assert.equal(parseLarkUserOAuthStatus(JSON.stringify({
+    ok: true,
+    data: {
+      token_status: "expired",
+      user_name: "李四"
+    }
+  })).tokenStatus, "expired");
+});
+
+test("treats failed auth status JSON as missing", () => {
+  assert.deepEqual(parseLarkUserOAuthStatus(JSON.stringify({
+    ok: false,
+    error: {
+      message: "keychain not initialized"
+    }
+  })), {
+    tokenStatus: "missing",
+    message: "keychain not initialized"
+  });
 });
 
 test("uses a local lark-cli from PATH before the bundled runtime", async () => {
@@ -256,6 +296,7 @@ test("uses typed shortcut flags for sending text and deleting reactions", async 
   try {
     const fakeBot = { ...bot, id: "shortcut-flags", cliPath: binary };
     await replyToMessage(fakeBot, "om_reply", "reply text");
+    await replyCardToMessage(fakeBot, "om_card_reply", { config: {}, elements: [] });
     await replyVideoToMessage(fakeBot, "om_video", path.join(dir, "browser-agent-summary.mp4"), path.join(dir, "browser-agent-summary-cover.jpg"));
     await replyImageToMessage(fakeBot, "om_image", path.join(dir, "qr.png"));
     await sendTextToChat(fakeBot, "oc_chat", "hello");
@@ -268,6 +309,12 @@ test("uses typed shortcut flags for sending text and deleting reactions", async 
     assert.deepEqual(replyCall.slice(replyCall.indexOf("--message-id"), replyCall.indexOf("--message-id") + 2), ["--message-id", "om_reply"]);
     assert.deepEqual(replyCall.slice(replyCall.indexOf("--text"), replyCall.indexOf("--text") + 2), ["--text", "reply text"]);
     assert.ok(!replyCall.includes("--content"));
+
+    const cardReplyCall = calls.find((args) => args.includes("+messages-reply") && args.includes("--msg-type"));
+    assert.ok(cardReplyCall);
+    assert.deepEqual(cardReplyCall.slice(cardReplyCall.indexOf("--message-id"), cardReplyCall.indexOf("--message-id") + 2), ["--message-id", "om_card_reply"]);
+    assert.deepEqual(cardReplyCall.slice(cardReplyCall.indexOf("--msg-type"), cardReplyCall.indexOf("--msg-type") + 2), ["--msg-type", "interactive"]);
+    assert.deepEqual(cardReplyCall.slice(cardReplyCall.indexOf("--content"), cardReplyCall.indexOf("--content") + 2), ["--content", JSON.stringify({ config: {}, elements: [] })]);
 
     const videoReplyCall = calls.find((args) => args.includes("+messages-reply") && args.includes("--video"));
     assert.ok(videoReplyCall);
@@ -394,6 +441,39 @@ test("normalizes owner card action events as owner commands", () => {
   assert.equal(message?.messageType, "interactive");
   assert.equal(message?.text, "/owner abc123 通过");
   assert.equal(message?.sourceAppId, "cli_test");
+});
+
+test("normalizes browser agent continuation card action events as group confirmations", () => {
+  const message = normalizeLarkEvent({
+    header: {
+      event_id: "evt_browser_continue",
+      event_type: "card.action.trigger",
+      create_time: "1781330000002",
+      app_id: "cli_test"
+    },
+    event: {
+      operator: { open_id: "ou_1" },
+      context: {
+        open_message_id: "om_browser_card",
+        open_chat_id: "oc_1"
+      },
+      action: {
+        value: {
+          qft_browser_agent_continue: "扫码完成了继续",
+          qft_browser_agent_continue_key: "oc_1:ou_1"
+        }
+      }
+    }
+  });
+
+  assert.equal(message?.eventId, "evt_browser_continue");
+  assert.equal(message?.messageId, "om_browser_card");
+  assert.equal(message?.chatId, "oc_1");
+  assert.equal(message?.chatType, "group");
+  assert.equal(message?.senderId, "ou_1");
+  assert.equal(message?.messageType, "interactive");
+  assert.equal(message?.text, "扫码完成了继续");
+  assert.equal((message?.raw as any)?.event?.action?.value?.qft_browser_agent_continue_key, "oc_1:ou_1");
 });
 
 test("routes mentioned group messages by resolved bot open id", () => {

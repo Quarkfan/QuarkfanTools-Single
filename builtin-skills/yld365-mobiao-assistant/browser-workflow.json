@@ -1,0 +1,125 @@
+{
+  "schemaVersion": 1,
+  "id": "yld365-mobiao-assistant",
+  "title": "魔表浏览器流程",
+  "triggers": [
+    "魔表",
+    "魔介魔数据",
+    "在线表单管理系统",
+    "f-admin.yld365.cn",
+    "登录魔表",
+    "操作魔表",
+    "查看魔表",
+    "表单管理系统"
+  ],
+  "excludeTriggers": [
+    "赢丽多 OMS",
+    "魔介 OMS",
+    "MJ 后台",
+    "a.yld365.cn",
+    "国家药监局",
+    "NMPA",
+    "化妆品备案",
+    "标签样稿",
+    "普通网页",
+    "飞书知识库"
+  ],
+  "startUrl": "https://f-admin.yld365.cn/login",
+  "postLoginUrl": "https://f-admin.yld365.cn/",
+  "defaultBrowserMode": "isolated",
+  "allowedVisibleModes": [
+    "managed-browser",
+    "user-chrome"
+  ],
+  "visibleModeRequiresExplicitUserWording": true,
+  "runtimeOnly": true,
+  "forbiddenTools": [
+    "mcp__playwright__browser_*"
+  ],
+  "confirmationMode": "runtime-owner-approval",
+  "sessionKey": "yld365-mobiao",
+  "sessionIdentity": {
+    "type": "business-workbench",
+    "description": "会话身份使用魔表业务工作台标识，不使用当前域名或跳转后的 URL。URL 只作为入口、登录后页面和恢复线索。"
+  },
+  "persistSession": true,
+  "keepAliveForAuth": false,
+  "locale": "zh-CN",
+  "authentication": {
+    "type": "username-password-captcha",
+    "flow": "captcha-assisted",
+    "signals": [
+      "请输入账号",
+      "请输入密码",
+      "请输入验证码",
+      "验证码",
+      "魔介魔数据",
+      "在线表单管理系统",
+      "登录"
+    ],
+    "credentialFields": [
+      "用户名",
+      "密码"
+    ],
+    "continuePhrases": [
+      "已提供账号密码",
+      "继续",
+      "已登录",
+      "登录成功"
+    ],
+    "expiredPhrases": [
+      "验证码错误",
+      "验证码过期",
+      "重新登录",
+      "重新来"
+    ],
+    "behavior": "用户每次任务提供用户名和密码；填写后只识别当前页面可见验证码，优先保存高分辨率验证码近景截图，不单独访问验证码图片地址，不刷新取码；验证码失败最多 3 次，每次失败保留验证码近景截图和完整登录页截图。",
+    "manualCaptchaFallback": {
+      "enabled": true,
+      "recipient": "original-user",
+      "trigger": "多模态识别明显不可靠、连续识别不正确或无法确认当前验证码时，把当前验证码近景截图发给原始用户，请用户输入本次页面看到的验证码。",
+      "continueBehavior": "收到用户输入的验证码后，必须复用同一 sessionKey 和当前页面继续填写提交，不要刷新页面或重新打开验证码图片地址。",
+      "stopCondition": "用户未回复验证码、人工输入仍失败或总验证码尝试达到 3 次时停止并截图说明。"
+    }
+  },
+  "knowledge": [
+    "knowledge/system-reference.md"
+  ],
+  "references": [
+    "references/workflow.md"
+  ],
+  "sensitiveActions": [
+    "保存",
+    "提交",
+    "确认",
+    "删除",
+    "启用",
+    "禁用",
+    "修改字段",
+    "修改表单结构",
+    "修改用户权限",
+    "修改角色",
+    "导出数据",
+    "导出客户数据",
+    "导出用户数据",
+    "导出手机号",
+    "上传文件",
+    "批量操作"
+  ],
+  "stopConditions": [
+    "连续 3 次无法加载登录页、无法看到验证码或页面无变化时停止并截图说明。",
+    "用户未提供用户名或密码时，不要尝试登录，先向用户索取本次有效凭据。",
+    "验证码必须从当前页面可见内容识别；不要单独访问验证码图片地址，不要刷新页面取验证码。",
+    "验证码连续识别不正确或无法确认时，先把当前验证码近景截图发给原始用户请求人工输入；用户未回复、人工输入仍失败或总尝试达到 3 次时停止并截图说明，同时保留最近一次验证码近景截图。",
+    "已登录后连续 2 次找不到目标菜单、表单或页面时，停止并返回已查看的导航、截图和下一步需要用户补充的信息。",
+    "不确定按钮含义时不要点击确定、提交、保存或删除，先截图说明。",
+    "不要无限刷新、循环点击或打开大量无关标签页。"
+  ],
+  "output": {
+    "includeConclusion": true,
+    "includeActualMenuPath": true,
+    "includeStepSummary": true,
+    "sendSummaryVideo": false,
+    "hideLocalPaths": true
+  }
+}

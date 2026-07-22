@@ -4,7 +4,7 @@ import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { ffmpegBinaryPath, browserUsePythonPath, browserUseRunnerPath } from "./paths.js";
 import { completeModelProviders } from "./model-providers.js";
-import type { AppConfig, BotConfig, BrowserAgentTaskRequest, BrowserAgentTaskResult } from "./types.js";
+import type { AppConfig, BotConfig, BrowserAgentAuthenticationFlow, BrowserAgentTaskRequest, BrowserAgentTaskResult } from "./types.js";
 
 export const BROWSER_AGENT_CAPABILITY_ID = "browser-agent-automation";
 
@@ -14,13 +14,8 @@ const SENSITIVE_ACTION_PATTERNS = [
 ];
 
 const MANUAL_AUTH_PATTERNS = [
-  /扫码|二维码|企业微信登录|微信登录|登录|授权|OAuth|SSO/i,
-  /\b(qr|login|sign in|signin|authenticate|authorization|oauth|sso)\b/i
-];
-
-const BACKOFFICE_SESSION_PATTERNS = [
-  /\boms\b|后台|管理系统|客户系统|订单系统|零售系统|ERP|CRM|WMS|进销存/i,
-  /\b(backoffice|admin|dashboard|portal|console|oms|erp|crm|wms)\b/i
+  /扫码|二维码|企业微信登录|微信登录|OAuth|SSO/i,
+  /\b(qr|oauth|sso)\b/i
 ];
 
 const EXPLICIT_VISIBLE_BROWSER_PATTERNS = [
@@ -49,13 +44,28 @@ export function normalizeBrowserAgentTaskRequest(input: unknown): BrowserAgentTa
   const riskPolicy = value.riskPolicy === "read-only" || value.riskPolicy === "manual-only"
     ? value.riskPolicy
     : "confirm-sensitive-actions";
+  const authenticationType = typeof value.authenticationType === "string" && value.authenticationType.trim() ? value.authenticationType.trim() : undefined;
+  const authenticationFlow = normalizeBrowserAgentAuthenticationFlow(value.authenticationFlow)
+    ?? deriveBrowserAgentAuthenticationFlow(authenticationType, typeof value.requiresExternalAuth === "boolean" ? value.requiresExternalAuth : undefined);
+  const requiresExternalAuth = typeof value.requiresExternalAuth === "boolean"
+    ? value.requiresExternalAuth
+    : authenticationFlow === "external-wait" ? true : authenticationFlow ? false : undefined;
   return {
     goal: String(value.goal ?? "").trim(),
     startUrl: typeof value.startUrl === "string" && value.startUrl.trim() ? value.startUrl.trim() : undefined,
     browserMode,
     sessionKey: typeof value.sessionKey === "string" && value.sessionKey.trim() ? value.sessionKey.trim() : undefined,
+    authenticationType,
+    authenticationFlow,
+    requiresExternalAuth,
     persistSession: value.persistSession === false ? false : true,
-    keepAlive: value.keepAlive === true || needsManualAuthKeepAlive(text),
+    keepAlive: value.keepAlive === true || browserAgentTaskNeedsExternalAuthKeepAlive({
+      authenticationType,
+      authenticationFlow,
+      requiresExternalAuth,
+      text
+    }),
+    sendSummaryVideo: value.sendSummaryVideo === false ? false : value.sendSummaryVideo === true ? true : undefined,
     manualAuthContinuation: value.manualAuthContinuation === true,
     approvalContinuation: value.approvalContinuation === true,
     requireOwnerApproval: value.requireOwnerApproval === true,
@@ -71,8 +81,9 @@ export function normalizeBrowserAgentTaskRequest(input: unknown): BrowserAgentTa
 
 export function browserAgentRequiresOwnerApproval(task: BrowserAgentTaskRequest): boolean {
   if (task.approvalContinuation) return false;
+  if (task.manualAuthContinuation) return false;
   if (task.requireOwnerApproval) return true;
-  if (task.keepAlive || browserAgentNeedsManualAuthKeepAlive(task)) return true;
+  if (browserAgentNeedsManualAuthKeepAlive(task)) return true;
   if (browserAgentUsesVisibleBrowser(task)) return true;
   if (task.browserMode === "user-chrome") return true;
   if (task.riskPolicy !== "confirm-sensitive-actions") return false;
@@ -120,6 +131,7 @@ export interface BrowserAgentApprovalCheckpoint {
 export function browserAgentApprovalCheckpoint(result: BrowserAgentTaskResult, task?: BrowserAgentTaskRequest): BrowserAgentApprovalCheckpoint | null {
   if (task?.approvalContinuation) return null;
   const currentUrl = browserAgentResultCurrentUrl(result);
+  if (browserAgentResultLooksLikeManualAuthWait(result, task)) return null;
   if (result.approval?.reason || result.approval?.proposedAction) {
     return {
       reason: result.approval.reason || "浏览器 Agent 已在敏感动作前暂停，等待 Owner 确认。",
@@ -144,6 +156,26 @@ export function browserAgentApprovalCheckpoint(result: BrowserAgentTaskResult, t
   };
 }
 
+export function browserAgentResultLooksLikeManualAuthWait(result: BrowserAgentTaskResult, task?: BrowserAgentTaskRequest): boolean {
+  if (task?.manualAuthContinuation) return false;
+  if (task?.authenticationFlow && task.authenticationFlow !== "external-wait") return false;
+  if (task?.requiresExternalAuth === false) return false;
+  if (browserAgentAuthenticationTypeNeedsExternalAuth(task?.authenticationType) === false) return false;
+  const text = [
+    task?.goal ?? "",
+    task?.startUrl ?? "",
+    result.summary,
+    result.diagnostics?.currentUrl ?? "",
+    result.diagnostics?.currentTitle ?? "",
+    ...result.screenshots.map((screenshot) => `${screenshot.type} ${screenshot.caption}`)
+  ].join("\n");
+  const looksLikeExternalAuth = /扫码|二维码|企业微信登录|微信登录|等待用户.*扫码|等待.*扫码|OAuth|SSO|\b(qr|oauth|sso)\b/i.test(text);
+  if (task?.requiresExternalAuth === true || browserAgentAuthenticationTypeNeedsExternalAuth(task?.authenticationType)) {
+    return looksLikeExternalAuth;
+  }
+  return looksLikeExternalAuth;
+}
+
 export function browserAgentApprovalOwnerSummary(bot: BotConfig, task: BrowserAgentTaskRequest, result: BrowserAgentTaskResult, checkpoint: BrowserAgentApprovalCheckpoint): string {
   return [
     `Bot「${bot.name}」请求确认浏览器 Agent 的敏感网页操作。`,
@@ -160,17 +192,17 @@ export function browserAgentApprovalContinuationTask(task: BrowserAgentTaskReque
   return normalizeBrowserAgentTaskRequest({
     ...task,
     goal: [
-      "Owner 已确认上一轮浏览器 Agent 在敏感动作前暂停的操作，请严格复用当前浏览器会话继续执行。",
+      "Owner 已确认上一轮浏览器 Agent 在敏感动作前暂停的操作，请复用当前浏览器会话继续完成用户原始目标。",
       `原始任务：${task.goal}`,
       `上一轮暂停原因：${checkpoint.reason}`,
       `Owner 批准执行的动作：${checkpoint.proposedAction}`,
       `上一轮页面摘要：${result.summary}`,
-      "继续前必须先核对当前页面仍然处于上一轮截图/视频显示的待提交状态，关键账号、字段和目标值必须一致。",
-      "核对一致后，只点击一次确认/提交/保存按钮完成该动作；不要重新登录、不要重新搜索、不要重复提交。",
-      "如果页面状态不一致、按钮不可用、已跳转、已提交过或无法确认关键字段，立即停止并截图说明，不要猜测执行。",
-      "完成后截图记录结果，并用中文返回是否成功、页面提示和关键字段。"
-    ].join("\n"),
-    startUrl: checkpoint.currentUrl || task.startUrl,
+      checkpoint.currentUrl ? `上一轮暂停页面：${checkpoint.currentUrl}` : "",
+      "优先使用当前标签页里已经准备好的页面状态；如果页面已经变化、表单丢失、按钮不可用或需要重新定位，可以在同一已登录浏览器会话内恢复路径、重新搜索、重新填写并完成原始目标。",
+      "不要再次要求 Owner 确认同一个已批准动作；如果出现新的、超出上一轮批准范围的敏感动作，才需要再次暂停说明。",
+      "完成后截图记录页面提示、关键结果和最终状态，并用中文返回是否成功。"
+    ].filter(Boolean).join("\n"),
+    startUrl: undefined,
     persistSession: true,
     keepAlive: task.keepAlive,
     approvalContinuation: true,
@@ -242,6 +274,7 @@ export async function runBrowserAgentTask(config: AppConfig, taskInput: unknown,
     [provider.apiKeyEnv || "OPENAI_API_KEY"]: provider.apiKey,
     QFT_BROWSER_AGENT_ARTIFACTS_DIR: artifactsDir
   }, options.timeoutMs ?? 10 * 60_000, artifactsDir, {
+    earlyResultPath: resultPath,
     earlyScreenshot: browserAgentShouldSendEarlyLoginScreenshot(task)
       ? async (screenshotPath) => {
           await options.onEarlyLoginScreenshot?.({
@@ -255,7 +288,7 @@ export async function runBrowserAgentTask(config: AppConfig, taskInput: unknown,
 
   const parsed = JSON.parse(await readFile(resultPath, "utf8")) as BrowserAgentTaskResult;
   const screenshots = normalizeScreenshots(parsed.screenshots);
-  const summaryVideoResult = await createBrowserAgentSummaryVideo(screenshots, artifactsDir);
+  const summaryVideoResult = task.sendSummaryVideo === false ? {} : await createBrowserAgentSummaryVideo(screenshots, artifactsDir);
   return {
     status: parsed.status,
     summary: parsed.summary || "浏览器任务已结束。",
@@ -273,14 +306,24 @@ export async function runBrowserAgentTask(config: AppConfig, taskInput: unknown,
 
 export function browserAgentNeedsManualAuthKeepAlive(task: BrowserAgentTaskRequest): boolean {
   const text = [task.goal, task.startUrl ?? ""].join("\n");
-  return needsManualAuthKeepAlive(text);
+  return browserAgentTaskNeedsExternalAuthKeepAlive({
+    authenticationType: task.authenticationType,
+    authenticationFlow: task.authenticationFlow,
+    requiresExternalAuth: task.requiresExternalAuth,
+    text
+  });
 }
 
 function browserAgentShouldSendEarlyLoginScreenshot(task: BrowserAgentTaskRequest): boolean {
   if (task.manualAuthContinuation) return false;
   const text = [task.goal, task.startUrl ?? ""].join("\n");
   if (/用户已确认.*(扫码|认证|登录).*完成|扫码.*完成.*继续|已登录.*继续/i.test(text)) return false;
-  return Boolean(task.keepAlive) && needsManualAuthKeepAlive(text);
+  return Boolean(task.keepAlive) && browserAgentTaskNeedsExternalAuthKeepAlive({
+    authenticationType: task.authenticationType,
+    authenticationFlow: task.authenticationFlow,
+    requiresExternalAuth: task.requiresExternalAuth,
+    text
+  });
 }
 
 export function browserAgentSessionKey(task: BrowserAgentTaskRequest, bot?: BotConfig): string {
@@ -293,8 +336,10 @@ export function browserAgentSessionKey(task: BrowserAgentTaskRequest, bot?: BotC
   ];
   if (task.browserMode === "user-chrome") keyParts.push("user-chrome");
   if (task.browserMode === "managed-browser") keyParts.push("managed-browser");
-  const useOriginScopedKey = origin && needsDurableBackofficeSession([task.goal, task.startUrl ?? ""].join("\n"));
-  const rawKey = useOriginScopedKey ? [...keyParts, origin].join(":") : task.sessionKey?.trim() || keyParts.join(":");
+  const explicitSessionKey = task.sessionKey?.trim();
+  const rawKey = explicitSessionKey
+    ? [...keyParts, "business", explicitSessionKey].join(":")
+    : [...keyParts, "ad-hoc", origin || "no-url"].join(":");
   const readable = rawKey.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 72);
   const digest = createHash("sha256").update(rawKey).digest("hex").slice(0, 12);
   return `${readable || "browser-session"}-${digest}`;
@@ -304,8 +349,47 @@ function needsManualAuthKeepAlive(text: string): boolean {
   return MANUAL_AUTH_PATTERNS.some((pattern) => pattern.test(text));
 }
 
-function needsDurableBackofficeSession(text: string): boolean {
-  return needsManualAuthKeepAlive(text) || BACKOFFICE_SESSION_PATTERNS.some((pattern) => pattern.test(text));
+function browserAgentTaskNeedsExternalAuthKeepAlive(input: { authenticationType?: string; authenticationFlow?: BrowserAgentAuthenticationFlow; requiresExternalAuth?: boolean; text: string }): boolean {
+  if (input.authenticationFlow) return input.authenticationFlow === "external-wait";
+  if (input.requiresExternalAuth === true) return true;
+  if (input.requiresExternalAuth === false) return false;
+  const typeDecision = browserAgentAuthenticationTypeNeedsExternalAuth(input.authenticationType);
+  if (typeDecision !== undefined) return typeDecision;
+  return needsManualAuthKeepAlive(input.text);
+}
+
+function normalizeBrowserAgentAuthenticationFlow(value: unknown): BrowserAgentAuthenticationFlow | undefined {
+  const normalized = typeof value === "string" ? value.trim().toLowerCase() : "";
+  if (["none", "external-wait", "credential-login", "captcha-assisted", "otp-assisted", "manual-input", "custom"].includes(normalized)) {
+    return normalized as BrowserAgentAuthenticationFlow;
+  }
+  return undefined;
+}
+
+function deriveBrowserAgentAuthenticationFlow(authenticationType: string | undefined, requiresExternalAuth: boolean | undefined): BrowserAgentAuthenticationFlow | undefined {
+  if (requiresExternalAuth === true) return "external-wait";
+  if (requiresExternalAuth === false) {
+    const typeDecision = browserAgentAuthenticationTypeFlow(authenticationType);
+    return typeDecision ?? "credential-login";
+  }
+  return browserAgentAuthenticationTypeFlow(authenticationType);
+}
+
+function browserAgentAuthenticationTypeNeedsExternalAuth(authenticationType: string | undefined): boolean | undefined {
+  const flow = browserAgentAuthenticationTypeFlow(authenticationType);
+  if (flow) return flow === "external-wait";
+  return undefined;
+}
+
+function browserAgentAuthenticationTypeFlow(authenticationType: string | undefined): BrowserAgentAuthenticationFlow | undefined {
+  const normalized = authenticationType?.trim().toLowerCase();
+  if (!normalized) return undefined;
+  if (/(qr|scan|oauth|sso|saml|external|wecom|wechat|企业微信|微信)/.test(normalized)) return "external-wait";
+  if (/(captcha|验证码)/.test(normalized)) return "captcha-assisted";
+  if (/(sms|otp|totp|mfa|2fa|短信|动态码|一次性)/.test(normalized)) return "otp-assisted";
+  if (/(manual|人工输入|用户输入)/.test(normalized)) return "manual-input";
+  if (/(username|password|credential|账号|密码)/.test(normalized)) return "credential-login";
+  return undefined;
 }
 
 function browserAgentStartOrigin(startUrl: string | undefined): string {
@@ -320,7 +404,7 @@ function browserAgentStartOrigin(startUrl: string | undefined): string {
 
 function browserAgentResultCurrentUrl(result: BrowserAgentTaskResult): string | undefined {
   const currentUrl = typeof result.diagnostics?.currentUrl === "string" ? result.diagnostics.currentUrl.trim() : "";
-  return currentUrl || undefined;
+  return currentUrl && currentUrl !== "about:blank" ? currentUrl : undefined;
 }
 
 function inferBrowserAgentProposedAction(summary: string): string {
@@ -426,16 +510,57 @@ async function createBrowserAgentSummaryVideo(
   return { video: { path: videoPath, coverPath, caption: "浏览器操作过程视频" } };
 }
 
-function spawnRunner(command: string, args: string[], env: NodeJS.ProcessEnv, timeoutMs: number, artifactsDir: string, options: { earlyScreenshot?: (path: string) => Promise<void> } = {}): Promise<void> {
+export function browserAgentResultIsEarlyManualAuthReturn(input: unknown): boolean {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return false;
+  const value = input as Record<string, unknown>;
+  const diagnostics = value.diagnostics && typeof value.diagnostics === "object" && !Array.isArray(value.diagnostics)
+    ? value.diagnostics as Record<string, unknown>
+    : {};
+  return value.status === "success" && diagnostics.earlyManualAuthReturn === true;
+}
+
+function spawnRunner(command: string, args: string[], env: NodeJS.ProcessEnv, timeoutMs: number, artifactsDir: string, options: { earlyScreenshot?: (path: string) => Promise<void>; earlyResultPath?: string } = {}): Promise<void> {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, { env, stdio: ["ignore", "pipe", "pipe"] });
     let stdout = "";
     let stderr = "";
+    let settled = false;
     let earlyScreenshotSent = false;
     let earlyScreenshotTimer: ReturnType<typeof setInterval> | undefined;
+    let earlyResultTimer: ReturnType<typeof setInterval> | undefined;
     const stopEarlyScreenshotTimer = (): void => {
       if (earlyScreenshotTimer) clearInterval(earlyScreenshotTimer);
       earlyScreenshotTimer = undefined;
+    };
+    const stopEarlyResultTimer = (): void => {
+      if (earlyResultTimer) clearInterval(earlyResultTimer);
+      earlyResultTimer = undefined;
+    };
+    const writeLogs = async (): Promise<void> => {
+      await Promise.all([
+        stdout ? writeFile(path.join(artifactsDir, "runner-stdout.log"), stdout.slice(-200_000), "utf8").catch(() => undefined) : Promise.resolve(),
+        stderr ? writeFile(path.join(artifactsDir, "runner-stderr.log"), stderr.slice(-200_000), "utf8").catch(() => undefined) : Promise.resolve()
+      ]);
+    };
+    const cleanup = (): void => {
+      clearTimeout(timer);
+      stopEarlyScreenshotTimer();
+      stopEarlyResultTimer();
+    };
+    const settleResolve = async (): Promise<void> => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (child.exitCode === null && !child.killed) child.kill("SIGTERM");
+      await writeLogs();
+      resolve();
+    };
+    const settleReject = async (error: Error): Promise<void> => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      await writeLogs();
+      reject(error);
     };
     if (options.earlyScreenshot) {
       earlyScreenshotTimer = setInterval(() => {
@@ -449,27 +574,30 @@ function spawnRunner(command: string, args: string[], env: NodeJS.ProcessEnv, ti
         }).catch(() => undefined);
       }, 500);
     }
+    if (options.earlyResultPath) {
+      earlyResultTimer = setInterval(() => {
+        if (settled) return;
+        void readFile(options.earlyResultPath!, "utf8").then((text) => {
+          if (settled) return;
+          const parsed = JSON.parse(text);
+          if (browserAgentResultIsEarlyManualAuthReturn(parsed)) void settleResolve();
+        }).catch(() => undefined);
+      }, 500);
+    }
     const timer = setTimeout(() => {
-      stopEarlyScreenshotTimer();
+      cleanup();
       child.kill("SIGTERM");
-      reject(new Error(`browser-use runner timeout after ${timeoutMs}ms`));
+      void settleReject(new Error(`browser-use runner timeout after ${timeoutMs}ms`));
     }, timeoutMs);
     child.stdout.on("data", (chunk) => { stdout += String(chunk); });
     child.stderr.on("data", (chunk) => { stderr += String(chunk); });
     child.on("error", (error) => {
-      clearTimeout(timer);
-      stopEarlyScreenshotTimer();
-      reject(error);
+      void settleReject(error);
     });
     child.on("exit", async (code, signal) => {
-      clearTimeout(timer);
-      stopEarlyScreenshotTimer();
-      await Promise.all([
-        stdout ? writeFile(path.join(artifactsDir, "runner-stdout.log"), stdout.slice(-200_000), "utf8").catch(() => undefined) : Promise.resolve(),
-        stderr ? writeFile(path.join(artifactsDir, "runner-stderr.log"), stderr.slice(-200_000), "utf8").catch(() => undefined) : Promise.resolve()
-      ]);
-      if (code === 0) resolve();
-      else reject(new Error(`browser-use runner exited with ${code ?? signal}: ${stderr.slice(-2000)}`));
+      if (settled) return;
+      if (code === 0) await settleResolve();
+      else await settleReject(new Error(`browser-use runner exited with ${code ?? signal}: ${stderr.slice(-2000)}`));
     });
   });
 }

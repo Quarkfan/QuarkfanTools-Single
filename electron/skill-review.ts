@@ -6,6 +6,9 @@ import type { AppConfig, SkillReviewFinding, SkillReviewResult, SkillReviewRule,
 
 const PROFESSIONAL_QA_RULE_ID = "professional-qa-source-attribution";
 const BROWSER_AGENT_RULE_ID = "browser-agent-skill-contract";
+const BROWSER_WORKFLOW_AUTHENTICATION_FLOWS = new Set(["none", "external-wait", "credential-login", "captcha-assisted", "otp-assisted", "manual-input", "custom"]);
+const BROWSER_WORKFLOW_SCRIPT_RUNTIMES = new Set(["node", "python"]);
+const BROWSER_WORKFLOW_SCRIPT_PERMISSIONS = new Set(["read-artifact", "write-artifact", "read-workflow", "read-knowledge", "network-denied"]);
 
 const SOURCE_ATTRIBUTION_SECTION = [
   "## 专业知识问答来源标注",
@@ -166,7 +169,7 @@ function browserAgentSkillFinding(
   if (!/Owner|审批|确认/.test(content) || !/敏感|提交|保存|删除|修改|导出|权限|等级/.test(content)) missing.push("未声明敏感动作 Owner 确认");
   if (!/终止条件|最多|最大步骤|maxSteps|重试|停止|不要.*循环|连续/.test(content)) missing.push("未声明最大步骤、重试和终止条件");
   if (!/不要.*(路径|产物目录|截图路径|视频路径|本机文件|绝对路径)|不得.*(路径|产物目录|截图路径|视频路径|本机文件|绝对路径)/.test(content)) missing.push("未声明客户侧回复不得暴露本机路径或产物目录");
-  missing.push(...browserWorkflowMissing(browserWorkflow, config.runtime.browserWorkflowGovernance ?? defaultBrowserWorkflowGovernance()));
+  missing.push(...browserWorkflowMissing(browserWorkflow, config.runtime.browserWorkflowGovernance ?? defaultBrowserWorkflowGovernance(), files));
   if (missing.length === 0) {
     return {
       ruleId: rule.id,
@@ -276,7 +279,7 @@ async function readBrowserWorkflow(root: string): Promise<Record<string, unknown
   }
 }
 
-function browserWorkflowMissing(workflow: Record<string, unknown> | null, governance = defaultBrowserWorkflowGovernance()): string[] {
+function browserWorkflowMissing(workflow: Record<string, unknown> | null, governance = defaultBrowserWorkflowGovernance(), files: string[] = []): string[] {
   if (!workflow) return [];
   const missing: string[] = [];
   const hasString = (key: string): boolean => typeof workflow[key] === "string" && String(workflow[key]).trim().length > 0;
@@ -299,11 +302,59 @@ function browserWorkflowMissing(workflow: Record<string, unknown> | null, govern
   }
   if (workflow.confirmationMode !== governance.defaultConfirmationMode) missing.push(`browser-workflow.json confirmationMode 必须为 ${governance.defaultConfirmationMode}`);
   if (!hasString("sessionKey")) missing.push("browser-workflow.json 缺少 sessionKey");
+  if (typeof authentication.type !== "string" || !authentication.type.trim()) missing.push("browser-workflow.json 缺少 authentication.type");
+  if (typeof authentication.flow !== "string" || !authentication.flow.trim()) {
+    missing.push("browser-workflow.json 缺少 authentication.flow，用于表达 external-wait / credential-login / captcha-assisted / otp-assisted / manual-input 等认证流程");
+  } else if (!BROWSER_WORKFLOW_AUTHENTICATION_FLOWS.has(authentication.flow)) {
+    missing.push(`browser-workflow.json authentication.flow 不支持 ${authentication.flow}`);
+  }
   if (!Array.isArray(authentication.signals) || authentication.signals.length === 0) missing.push("browser-workflow.json 缺少 authentication.signals");
   if (!Array.isArray(authentication.continuePhrases) || authentication.continuePhrases.length === 0) missing.push("browser-workflow.json 缺少 authentication.continuePhrases");
   if (!hasArray("sensitiveActions")) missing.push("browser-workflow.json 缺少 sensitiveActions");
   if (!hasArray("stopConditions")) missing.push("browser-workflow.json 缺少 stopConditions");
   if (output.hideLocalPaths !== true) missing.push("browser-workflow.json output.hideLocalPaths 必须为 true");
+  missing.push(...browserWorkflowScriptMissing(workflow.scripts, files));
+  return missing;
+}
+
+function browserWorkflowScriptMissing(value: unknown, files: string[]): string[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) return ["browser-workflow.json scripts 必须是数组"];
+  const missing: string[] = [];
+  value.forEach((item, index) => {
+    const prefix = `browser-workflow.json scripts[${index}]`;
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      missing.push(`${prefix} 必须是对象`);
+      return;
+    }
+    const script = item as Record<string, unknown>;
+    const id = typeof script.id === "string" ? script.id.trim() : "";
+    const runtime = typeof script.runtime === "string" ? script.runtime.trim() : "";
+    const entry = typeof script.entry === "string" ? script.entry.trim() : "";
+    if (!id) missing.push(`${prefix} 缺少 id`);
+    if (!runtime || !BROWSER_WORKFLOW_SCRIPT_RUNTIMES.has(runtime)) missing.push(`${prefix} runtime 必须为 node 或 python`);
+    if (!entry) {
+      missing.push(`${prefix} 缺少 entry`);
+    } else {
+      if (!entry.startsWith("scripts/") || entry.includes("..") || path.isAbsolute(entry)) {
+        missing.push(`${prefix} entry 必须指向 Skill 目录内的 scripts/ 相对路径，且不能包含 .. 或绝对路径`);
+      } else if (!files.includes(entry)) {
+        missing.push(`${prefix} entry 指向的 ${entry} 不存在`);
+      }
+    }
+    const permissions = Array.isArray(script.permissions) ? script.permissions.map(String) : [];
+    if (permissions.length === 0) {
+      missing.push(`${prefix} 缺少 permissions`);
+    } else {
+      for (const permission of permissions) {
+        if (!BROWSER_WORKFLOW_SCRIPT_PERMISSIONS.has(permission)) missing.push(`${prefix} permissions 不支持 ${permission}`);
+      }
+    }
+    const timeoutMs = script.timeoutMs;
+    if (timeoutMs !== undefined && (!Number.isFinite(timeoutMs) || Number(timeoutMs) < 1000 || Number(timeoutMs) > 30000)) {
+      missing.push(`${prefix} timeoutMs 必须在 1000 到 30000 毫秒之间`);
+    }
+  });
   return missing;
 }
 

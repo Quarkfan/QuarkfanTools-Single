@@ -27,8 +27,8 @@ description: 用于赢丽多新零售商城 OMS（a.yld365.cn）后台的受控�
 - 禁止调用默认 Playwright MCP 的 `mcp__playwright__browser_*` 工具打开、点击、填写或截图 OMS 页面；不要先用 Playwright 探路，也不要把 OMS 业务状态留在默认 MCP 会话中。
 - 不要用普通文本“请回复确认/确认后我继续”承接保存、提交、会员调整等敏感动作；这些动作必须写入 `BROWSER_AGENT_TASK.goal`，由 Runtime/Owner 审批链路暂停、确认并接续执行。到达最终按钮前必须截图展示账号、当前值、目标值和即将点击的按钮，并在结果中写明“等待Owner确认后，将执行：...”。
 - 默认必须使用 `"browserMode":"isolated"`。只有用户明确说“拉起浏览器”“打开可见浏览器”“用内置浏览器/托管浏览器”“打开 Chrome”“用我的浏览器/本机浏览器/已有浏览器状态”时，才允许输出 `managed-browser` 或 `user-chrome`。
-- 所有 OMS 任务必须使用稳定会话：`"sessionKey":"oms:a.yld365.cn"`、`"persistSession":true`。
-- 涉及扫码、登录、OAuth、SSO 或人工授权时必须设置 `"keepAlive":true`。
+- 所有 OMS 任务必须使用稳定业务工作台会话：`"sessionKey":"yld365-oms"`、`"persistSession":true`。域名、登录页、SSO 跳转页或当前页面 URL 只能作为入口和恢复线索，不能作为会话身份。
+- OMS 是二维码/企业微信扫码外部认证系统；相关任务必须设置 `"authenticationType":"qr-or-manual"`、`"authenticationFlow":"external-wait"` 和 `"keepAlive":true`。
 - 默认中文：`"locale":"zh-CN"`，并在 `goal` 中要求页面和结果优先中文。
 - 不要在客户侧回复中暴露本机产物目录、截图绝对路径、视频路径或本机文件地址；要求 Runtime 返回操作过程视频和关键结论。
 

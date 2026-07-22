@@ -1,10 +1,10 @@
-# Browser Agent Skill 扩展结构
+# Browser Workflow Kit 扩展结构
 
-本文定义 2.x 单机版中“浏览器自动化类 Skill”的扩展边界。目标是让 OMS、药监局备案查询、客户后台、政务系统、业务系统操作手册等场景可以持续增加，同时不把业务流程代码堆进 Runtime。
+Browser Workflow Kit 是 2.x 单机版里用于承载“浏览器自动化类 Skill”的轻量扩展契约。它不是新的平台中心，也不是把业务流程写进 Runtime，而是一套固定目录、结构化 `browser-workflow.json`、自然语言 Skill 规则和可审计扩展点的组合。目标是让 OMS、魔表、药监局备案查询、客户后台、政务系统、业务系统操作手册等场景可以持续增加，同时不把具体业务流程代码堆进 Runtime。
 
 ## 1. 总原则
 
-Browser Agent Runtime 是通用执行内核，不是业务系统适配层。
+Browser Agent Runtime 是 Browser Workflow Kit 的通用执行内核，不是业务系统适配层。
 
 Runtime 只负责：
 
@@ -43,14 +43,17 @@ builtin-skills/<skill-id>/
     workflow.md
     selectors.md
     troubleshooting.md
+  scripts/
+    captcha-crop.mjs
+    normalize-export.py
   browser-workflow.json
 ```
 
-`SKILL.md` 写 Agent 可直接遵循的自然语言规则，必须短而硬；`knowledge/` 存放业务知识和参考资料；`references/` 存放流程细节、页面路径、可选控件描述、历史排障和终止条件。
+`SKILL.md` 写 Agent 可直接遵循的自然语言规则，必须短而硬；`knowledge/` 存放业务知识和参考资料；`references/` 存放流程细节、页面路径、可选控件描述、历史排障和终止条件；`scripts/` 是可选目录，只能放受控辅助脚本，例如裁剪验证码、规范化下载文件、解析导出表格等，不得承载点击、提交、越权读取或绕过审批的主流程。
 
 如果是用户导入 Skill，也使用同样结构，放在 `workspace/skills/<skill-id>/`。Runtime 不因内置或用户导入而改变执行规则；差异只在发现优先级和能否一键删除。
 
-`browser-workflow.json` 是轻量结构化契约文件，不直接驱动 Runtime 执行，但用于 Skill 规则校验、后续模板生成和人工审查。推荐字段：
+`browser-workflow.json` 是 Browser Workflow Kit 的轻量结构化契约文件。它描述触发边界、认证流程、会话身份、敏感动作、终止条件、输出约束和可选脚本扩展点；当前主要用于 Skill 规则校验、Runtime policy 注入、后续模板生成和人工审查。推荐字段：
 
 ```json
 {
@@ -67,13 +70,18 @@ builtin-skills/<skill-id>/
   "runtimeOnly": true,
   "forbiddenTools": ["mcp__playwright__browser_*"],
   "confirmationMode": "runtime-owner-approval",
-  "sessionKey": "system:example.com",
+  "sessionKey": "business-system-id",
+  "sessionIdentity": {
+    "type": "business-workbench",
+    "description": "会话身份使用业务系统标识；域名和 URL 只作为入口、登录后页面和恢复线索。"
+  },
   "persistSession": true,
   "keepAliveForAuth": true,
   "locale": "zh-CN",
   "authentication": {
     "type": "qr-or-manual",
-    "signals": ["二维码", "扫码", "登录"],
+    "flow": "external-wait",
+    "signals": ["二维码", "扫码", "企业微信登录"],
     "continuePhrases": ["好了", "扫码完成", "已登录"],
     "expiredPhrases": ["超时了", "二维码过期了"],
     "behavior": "看到认证页后截图等待；用户确认后复用会话继续原始目标。"
@@ -85,15 +93,53 @@ builtin-skills/<skill-id>/
   "output": {
     "sendSummaryVideo": true,
     "hideLocalPaths": true
-  }
+  },
+  "scripts": [
+    {
+      "id": "captcha-crop",
+      "description": "裁剪当前页面验证码区域，供验证码辅助流程使用。",
+      "runtime": "node",
+      "entry": "scripts/captcha-crop.mjs",
+      "inputs": {
+        "screenshotPath": "file",
+        "selector": "string"
+      },
+      "outputs": {
+        "imagePath": "file"
+      },
+      "permissions": ["read-artifact", "write-artifact", "network-denied"],
+      "when": ["captcha-assisted"],
+      "timeoutMs": 10000
+    }
+  ]
 }
 ```
 
-当前规则校验会确定性检查浏览器自动化 Skill 是否具备 `browser-workflow.json`、默认 `isolated`、稳定 `sessionKey`、人工认证续跑、敏感动作 Owner 确认、终止条件和客户侧路径脱敏说明。`runtimeOnly`、`forbiddenTools` 和 `confirmationMode` 的期望值来自系统设置里的 `runtime.browserWorkflowGovernance`，默认分别为 `true`、`["mcp__playwright__browser_*"]` 和 `"runtime-owner-approval"`。
+上面的示例适用于二维码、OAuth、SSO 等外部人工认证，必须显式设置 `authentication.flow:"external-wait"`。账号密码登录应使用 `credential-login`，当前页面验证码登录应使用 `captcha-assisted`，短信/OTP/MFA 应使用 `otp-assisted`，需要用户提供一次性信息但不是扫码的流程可用 `manual-input`。这些流程可以通过 `persistSession:true` 复用登录态，但不应触发“扫码截图已发送”或“扫码/登录完成后继续”卡片。旧配置里的 `authentication.requiresExternalAuth` 仅作为兼容字段读取，新增 Skill 不应再依赖布尔表达认证流程。
+
+当前规则校验会确定性检查浏览器自动化 Skill 是否具备 `browser-workflow.json`、默认 `isolated`、稳定 `sessionKey`、结构化 `authentication.type/flow`、敏感动作 Owner 确认、终止条件和客户侧路径脱敏说明。`runtimeOnly`、`forbiddenTools` 和 `confirmationMode` 的期望值来自系统设置里的 `runtime.browserWorkflowGovernance`，默认分别为 `true`、`["mcp__playwright__browser_*"]` 和 `"runtime-owner-approval"`。如果 `browser-workflow.json` 声明了 `scripts`，规则校验还会检查脚本必须位于 Skill 自己的 `scripts/` 相对路径下，`runtime` 只能是 `node` 或 `python`，权限只能来自允许列表，`timeoutMs` 必须有限。
 
 运行时也会读取已授权 Skill 的 `browser-workflow.json`。当用户消息命中某个 Runtime-only workflow 的 `triggers` 且未命中 `excludeTriggers` 时，本轮 Agent 会自动禁用默认 Playwright MCP，只允许模型输出 `BROWSER_AGENT_TASK` 交给 Browser Agent Runtime。新增同类客户后台 Skill 时，不应再修改 `electron/claude.ts` 或写站点硬编码；扩展点是系统设置里的 `runtime.browserWorkflowGovernance` 加 Skill 自己的 `browser-workflow.json`。
 
-## 2.1 全局治理配置
+## 2.1 受控脚本扩展点
+
+Browser Workflow Kit 允许 Skill 声明可选 `scripts`，但脚本是辅助能力，不是业务主流程。Runtime 后续可以按 workflow 调度这些脚本处理标准化小任务，例如：
+
+- 从当前截图裁剪验证码区域，再交给多模态模型识别。
+- 把浏览器下载的 CSV、XLSX、JSON 规范化为 Agent 可读摘要。
+- 对截图序列、日志片段或页面导出做本地预处理。
+
+脚本声明必须满足以下边界：
+
+- `entry` 必须是 Skill 目录内 `scripts/` 开头的相对路径，不能包含 `..`，不能是绝对路径。
+- `runtime` 当前只允许 `node` 或 `python`。
+- `permissions` 必须显式声明，当前允许 `read-artifact`、`write-artifact`、`read-workflow`、`read-knowledge`、`network-denied`。
+- `timeoutMs` 必须有限，建议 1000 到 30000 毫秒。
+- 脚本不能点击页面、提交表单、打开飞书、绕过 Owner 审批、读取用户日常浏览器 profile 或访问未授权本机路径。
+
+2.2.14 先固化 Browser Workflow Kit 的契约和规则校验。通用脚本调度器后续进入 Runtime 时，也必须以这个声明为准，而不是允许 Skill 随意执行本机命令。
+
+## 2.2 全局治理配置
 
 系统设置会保存 `runtime.browserWorkflowGovernance`，完整配置导出/导入会带走该字段。默认结构如下：
 
@@ -105,7 +151,7 @@ builtin-skills/<skill-id>/
   "defaultConfirmationMode": "runtime-owner-approval",
   "genericBackofficeTriggers": ["后台", "管理系统", "ERP", "CRM", "OMS"],
   "browserIntentTriggers": ["打开", "访问", "查询", "操作", "点击", "填写", "截图"],
-  "manualAuthTriggers": ["扫码", "二维码", "登录", "OAuth", "SSO"],
+  "manualAuthTriggers": ["扫码", "二维码", "企业微信登录", "微信登录", "OAuth", "SSO"],
   "sensitiveActionTriggers": ["保存", "确认", "删除", "导出", "会员调整"]
 }
 ```
@@ -118,7 +164,7 @@ builtin-skills/<skill-id>/
 - `defaultConfirmationMode`：Skill workflow 未声明审批模式时的默认值，当前为 `runtime-owner-approval`。
 - `genericBackofficeTriggers`：没有专属 Skill workflow 时，用于识别客户后台、OMS/ERP/CRM/WMS 等通用后台场景。
 - `browserIntentTriggers`：与通用后台触发词组合，表示用户确实要打开、访问、查询、操作网页。
-- `manualAuthTriggers`：扫码、OAuth、SSO 等人工认证场景，会推动任务交给 Browser Agent Runtime。
+- `manualAuthTriggers`：扫码、二维码、OAuth、SSO 等需要用户在浏览器外部完成认证的场景，会推动任务交给 Browser Agent Runtime 并允许登录页保活等待。普通账号密码、验证码登录不应仅因为 URL 或页面标题包含 `login` / `登录` 就进入扫码续跑；这类 Skill 应使用 `persistSession:true` 复用登录态，`keepAliveForAuth` 通常保持 `false`。
 - `sensitiveActionTriggers`：提交、保存、权限、导出、会员等级等敏感动作词。
 
 配置优先级：Skill 的 `browser-workflow.json` 负责具体业务系统触发边界；全局治理负责默认值和通用兜底。新增客户系统时优先新增或导入 Skill，不应只把客户名加入全局通用触发词。
@@ -129,7 +175,7 @@ builtin-skills/<skill-id>/
 
 - 适用范围：哪些用户请求应该使用本 Skill，哪些相似请求不应该使用。
 - 起始入口：默认 `startUrl`，以及登录后首页或工作台 URL。
-- 会话键建议：同一客户/同一系统应复用稳定 `sessionKey`，例如 `oms:a.yld365.cn`。
+- 会话键建议：同一客户/同一系统应复用稳定业务 `sessionKey`，例如 `yld365-oms`。不要把域名、登录页、SSO 跳转页或当前页面 URL 当作会话身份；这些只能作为入口和恢复线索。
 - 浏览器模式：默认必须是 `isolated`；只有用户明确要求可见浏览器时才允许输出可见模式。
 - 人工认证流程：看到二维码或 SSO 时截图、停止、等待用户回复“好了/扫码完成/已登录”。
 - 续跑目标：认证完成后要继续完成原始用户需求，不能只停留在首页。
@@ -142,7 +188,7 @@ builtin-skills/<skill-id>/
 Skill 不应直接调用 browser-use、Chrome、Playwright 或本机命令。需要浏览器自主操作时，只输出一行：
 
 ```text
-BROWSER_AGENT_TASK: {"goal":"任务目标","startUrl":"https://example.com","browserMode":"isolated","sessionKey":"稳定会话键","persistSession":true,"keepAlive":true,"riskPolicy":"confirm-sensitive-actions","locale":"zh-CN","artifacts":["screenshots","steps"],"maxSteps":60}
+BROWSER_AGENT_TASK: {"goal":"任务目标","startUrl":"https://example.com","browserMode":"isolated","sessionKey":"稳定会话键","authenticationType":"qr-or-manual","authenticationFlow":"external-wait","persistSession":true,"keepAlive":true,"riskPolicy":"confirm-sensitive-actions","locale":"zh-CN","artifacts":["screenshots","steps"],"maxSteps":60}
 ```
 
 常用字段语义：
@@ -150,9 +196,10 @@ BROWSER_AGENT_TASK: {"goal":"任务目标","startUrl":"https://example.com","bro
 - `goal`：完整自然语言目标。必须包含认证后继续目标、敏感动作暂停要求和终止条件。
 - `startUrl`：本轮起始页面。扫码续跑可使用登录后首页。
 - `browserMode`：默认 `isolated`。`managed-browser` / `user-chrome` 只能由用户明确要求触发。
-- `sessionKey`：同一客户、同一系统、同一会话范围内稳定复用。
+- `sessionKey`：同一客户、同一系统、同一会话范围内稳定复用的业务工作台 key。Runtime 会把它限定在 Bot、Skill、`chat_id`、`sender_id` 和浏览器模式命名空间内，避免跨用户共享登录态。
 - `persistSession`：登录态、cookie、本地存储需要跨轮复用时设为 `true`。
-- `keepAlive`：扫码、OAuth、SSO、人工认证场景设为 `true`。
+- `authenticationType` / `authenticationFlow`：结构化认证类型与流程。`authenticationFlow` 当前支持 `none`、`external-wait`、`credential-login`、`captcha-assisted`、`otp-assisted`、`manual-input`、`custom`。只有 `external-wait` 会进入二维码/OAuth/SSO 等外部认证等待和续跑链路。
+- `keepAlive`：外部认证等待、敏感动作暂停后需要保留当前页面时设为 `true`；账号密码/验证码登录不要仅因为 URL 是 `/login` 就设置为扫码等待。
 - `riskPolicy`：读操作可用 `read-only`；涉及提交、修改、删除、导出等必须用 `confirm-sensitive-actions`。
 - `locale`：默认 `zh-CN`。
 - `maxSteps`：必须有限制，避免页面异常时无限循环。
@@ -190,9 +237,9 @@ Runtime 对敏感动作采用通用两阶段状态机：
 1. Browser Agent 先完成定位、搜索、填写和选择，并停在最终确认/提交/保存按钮前。
 2. 任务结果必须包含“等待 Owner 确认后，将执行...”或结构化 `approval` 字段；Runtime 也会识别 `approval` 类型截图和“暂停审批 / 确认后点击提交”等自然语言信号。
 3. Runtime 先把操作过程视频回复原会话，再向 Owner 私聊发送交互卡片。
-4. Owner 通过后，Runtime 构造 `approvalContinuation` 续跑任务，复用同一 browser session 和暂停页面 URL。
-5. 续跑任务必须先核对页面仍与上一轮截图/视频一致，关键账号、字段和目标值一致后，只点击一次确认/提交/保存。
-6. 如果页面状态不一致、按钮不可用、疑似已提交或无法确认关键字段，续跑任务必须停止并截图说明，不得重复搜索、重复提交或猜测执行。
+4. Owner 通过后，Runtime 构造 `approvalContinuation` 续跑任务，复用同一 browser session 和当前标签页状态；暂停页面 URL 只记录为核对线索，不会重新导航或刷新。
+5. `approvalContinuation` 仍交给 browser-use Agent 继续执行原始目标；Agent 优先使用当前页面，如果页面状态变化、表单丢失或按钮不可用，可以在同一登录态下恢复路径、重新搜索、重新填写并完成目标。
+6. 同一已批准动作不要重复要求 Owner 确认；如果出现新的、超出上一轮批准范围的敏感动作，才再次暂停说明。
 
 这套机制不能写死到 OMS。其他客户后台、政务系统或业务系统 Skill 只需要在 `SKILL.md` / `browser-workflow.json` 中声明自己的敏感动作名称、关键字段和终止条件，Runtime 负责统一发卡片和续跑。
 
@@ -232,12 +279,12 @@ Runtime 对敏感动作采用通用两阶段状态机：
 9. 是否要求结果不暴露本机文件路径和产物目录。
 10. 是否把业务知识放在 `knowledge/` 或 `references/`，而不是 Runtime。
 
-## 10. 未来扩展方向
+## 10. Browser Workflow Kit 演进方向
 
 2.x 可以在不拆分平台中心的前提下继续演进三类轻量抽象：
 
-- `browser-workflow` 模板：把入口、认证、搜索、详情、敏感提交、输出格式变成可复用的 Skill 写作模板。
-- Skill 规则校验：新增默认规则，检查浏览器 Skill 是否声明人工认证、敏感动作、终止条件、默认 isolated 和路径脱敏。
-- 结构化 workflow 元数据：未来可允许 Skill 附带 `workflow.json`，但 2.x 初期仍以自然语言规则驱动，避免过早引入重型平台化编排。
+- Workflow 模板：把入口、认证、搜索、详情、敏感提交、输出格式变成可复用的 Skill 写作模板。
+- Skill 规则校验：持续检查浏览器 Skill 是否声明认证 flow、敏感动作、终止条件、默认 isolated、路径脱敏和受控脚本边界。
+- 受控脚本调度：在 Runtime 中加入可审计的脚本执行器，只允许调用 `browser-workflow.json` 已声明、已校验、权限明确的 `scripts/` 辅助脚本。
 
 这些扩展仍属于 2.x 单机版内部治理，不要求提前依赖父项目 3.0/5.0 的 Message Gateway、Context Hub、Model Hub 或 Capability Registry。

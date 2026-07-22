@@ -28,7 +28,7 @@
 
 每个飞书 Bot 可配置“历史补处理 Beta 上限”，默认 50，范围 1-500。运行台中正在运行的飞书 Bot 会显示“补处理历史 Beta”按钮，用于断网或长连接中断恢复后手动拉取该 Bot 已记录 chat 游标之后的历史消息。补处理只处理已有游标的 chat，不会扫描 Bot 从未看见过的会话；拉取到的消息仍会经过 mention 路由、Beta 职责判断、去重和原有任务队列。该能力依赖飞书历史消息接口和现场权限，当前仍按 Beta 使用。
 
-运行台的“对话列表”Tab 是本机诊断视图。默认没有 Bot 可用；需要先在 Bot 编辑弹窗的“能力”分组勾选“飞书对话列表诊断”。启用后，运行台会以该 Bot 的 bot 身份调用 `lark-cli im +chat-list` 获取 Bot 可见群聊和私聊，只展示对话名称、类型、`chat_id` 和最近消息时间。选中对话后，应用只按 `chat_id` 查询已有本地 `sessions.json`，不会新增远端消息正文拉取通道。群聊会匹配同一 `chat_id` 下的多个 `chat_id:sender_id` 会话，可按发送者分组，也可合并为按时间排序的时间线。
+运行台的“对话”按钮是 Bot 专属本机诊断入口。默认没有 Bot 可用；需要先在 Bot 编辑弹窗的“能力”分组勾选“飞书对话列表诊断”。启用后，在运行台对应 Bot 行点击“对话”，应用会以该 Bot 的 bot 身份调用 `lark-cli im +chat-list` 获取 Bot 可见群聊和私聊，只展示对话名称、类型、`chat_id` 和最近消息时间。选中对话后，应用只按 `chat_id` 查询已有本地 `sessions.json`，不会新增远端消息正文拉取通道。群聊会匹配同一 `chat_id` 下的多个 `chat_id:sender_id` 会话，可按发送者分组，也可合并为按时间排序的时间线。
 
 ## 2. Skill 来源
 
@@ -166,11 +166,13 @@ Bot 编辑弹窗中的任务区以列表展示任务摘要和操作；列表中�
 
 2.2.8 起新增 Browser Agent Runtime 和内置 `browser-tools` Skill。它用于“根据操作手册代操作”“自主完成网页任务”“网页 QA”“生成操作手册”等场景。Bot 必须在能力页显式授权“浏览器 Agent 自动化”后，Agent 才能通过 `BROWSER_AGENT_TASK` 协议请求 browser-use 任务；默认策略要求 Owner 审批。发版前必须运行 `scripts/install-arm64-browser-use-runtime.sh` 生成 `runtime/browser-use/arm64/bin/python`、browser-use 0.13.4、mcp 1.26.0 和相关依赖；`npm run pack:prepare` 会强校验该 runtime，缺失或依赖不完整时直接失败。应用不会退回到用户本机随意安装的 Python 或 shell 命令；Chrome 浏览器是此能力唯一允许的外部用户前提。
 
-2.2.13 起浏览器 Skill 扩展治理进入系统设置和完整配置。`runtime.browserWorkflowGovernance` 控制默认 `runtimeOnly`、默认禁用工具、默认审批模式、通用后台触发词、网页操作意图词、人工认证触发词和敏感动作触发词；支持人员可以在应用“配置 > 系统设置 > 浏览器 Skill 扩展治理”中维护，也可以通过完整配置导出/导入迁移。具体客户系统仍必须在自己的 Skill 目录中提供 `browser-workflow.json`，声明 `triggers`、`excludeTriggers`、入口、登录后页面、认证、敏感动作和终止条件。不要为新增客户后台继续修改 `electron/claude.ts`、`electron/runtime.ts` 或 runner；除非是跨 Skill 通用能力，否则应落在 Skill 目录或全局治理配置中。
+2.2.13 起浏览器 Skill 扩展治理进入系统设置和完整配置。`runtime.browserWorkflowGovernance` 控制默认 `runtimeOnly`、默认禁用工具、默认审批模式、通用后台触发词、网页操作意图词、人工认证触发词和敏感动作触发词；支持人员可以在应用“配置 > 系统设置 > 浏览器 Skill 扩展治理”中维护，也可以通过完整配置导出/导入迁移。具体客户系统仍必须在自己的 Skill 目录中提供 `browser-workflow.json`，声明 `triggers`、`excludeTriggers`、入口、登录后页面、认证、敏感动作和终止条件。认证必须写成结构化契约：二维码、扫码、OAuth、SSO、企业微信登录等外部认证使用 `authentication.flow:"external-wait"`；账号密码登录使用 `credential-login`；验证码使用 `captcha-assisted`；短信/OTP/MFA 使用 `otp-assisted`；需要用户输入一次性信息但不是扫码时使用 `manual-input`。不要为新增客户后台继续修改 `electron/claude.ts`、`electron/runtime.ts` 或 runner；除非是跨 Skill 通用能力，否则应落在 Skill 目录或全局治理配置中。
 
-Browser Agent 支持 `isolated`、`managed-browser` 和 `user-chrome` 三种模式。`isolated` 是默认推荐路径：使用用户本机 Google Chrome 的 headless 模式和 QuarkfanTools 自己的受控 browser-use profile，不复用用户日常 Chrome 登录态，也不拉起可见 Chrome 窗口；同一 Bot、同一 Skill、同一 chat_id 和 sender_id 会得到稳定 Browser Agent session，登录态、cookie 和本地存储保存在当前 workspace 的 `.browser-agent-sessions/` 下，避免每轮重新扫码登录。Runtime 会在 Agent 只输出 `BROWSER_AGENT_TASK` 时自动补入当前飞书 `chat_id`、发送者和消息 ID，因此普通继续对话不要求模型手工记住 requester；只有 Skill 明确提供 `sessionKey` 时才覆盖默认会话键。涉及扫码登录、二维码、OAuth、SSO 或企业微信登录时，Runtime 会自动保活受控浏览器会话，并把该任务纳入 Owner 审批窗口；返回二维码截图后，用户可以扫码，下一轮请求会优先重连该会话，重连失败时也会用同一 profile 重开。保活会话的 `keepAliveExpiresAt` 与 Owner 授权窗口一致，到期前 Runtime 会私聊 Owner 请求续期；通过后继续保活一个周期，拒绝或到期未续期则关闭对应浏览器进程并写回 session 元数据。
+Browser Agent 支持 `isolated`、`managed-browser` 和 `user-chrome` 三种模式。`isolated` 是默认推荐路径：使用用户本机 Google Chrome 的 headless 模式和 QuarkfanTools 自己的受控 browser-use profile，不复用用户日常 Chrome 登录态，也不拉起可见 Chrome 窗口；同一 Bot、同一 Skill、同一 chat_id 和 sender_id 会得到稳定 Browser Agent session，登录态、cookie 和本地存储保存在当前 workspace 的 `.browser-agent-sessions/` 下，避免每轮重新扫码登录。Runtime 会在 Agent 只输出 `BROWSER_AGENT_TASK` 时自动补入当前飞书 `chat_id`、发送者和消息 ID，并根据已授权 Skill 的 `browser-workflow.json` 把模型输出的随机 `sessionKey` 归一到业务工作台 key，例如 `yld365-oms` 或 `yld365-mobiao`；域名、登录页、SSO 跳转页和当前 URL 只作为入口或恢复线索，不作为会话身份。Skill 明确提供 `sessionKey` 时也只作为当前发送者归属内的子键，不允许跨发送者复用登录态。涉及扫码登录、二维码、OAuth、SSO 或企业微信登录时，Runtime 会自动保活受控浏览器会话，并把该任务纳入 Owner 审批窗口；返回二维码截图后，用户可以扫码，下一轮请求会优先重连该会话，重连失败时也会用同一 profile 重开。保活会话的 `keepAliveExpiresAt` 与 Owner 授权窗口一致，到期前 Runtime 会私聊 Owner 请求续期；通过后继续保活一个周期，拒绝则关闭对应浏览器进程并写回 session 元数据；Owner 暂不处理时授权窗口会过期，但浏览器工作台和登录 profile 仍保留，后续任务需要重新审批后再复用。
 
-2.2.14 起敏感动作审批分为“任务启动/可见浏览器授权”和“最终提交前确认”两层。前者允许 Browser Agent 开始访问和准备页面；后者在提交、保存、确认、会员等级变更、权限变更、导出敏感数据等最终动作前触发。若 Browser Agent 返回 `approval` 字段、`approval` 截图，或摘要里出现“等待 Owner 确认 / 暂停审批 / 确认后点击提交”等信号，Runtime 会先发送操作过程视频，再给 Owner 私聊交互卡片。Owner 通过后会复用当前 `session.key` 和暂停页面 URL 生成 `approvalContinuation` 续跑任务，只核对并执行一次确认/提交；拒绝时不会继续提交。排障时如果用户说“已经到了确认页面但没有卡片”，优先检查结果 `summary` 是否包含等待 Owner 的暂停描述、运行日志中是否出现“已向 Owner 发送 Browser Agent 敏感动作确认请求”，以及 `owner-escalations.json` 是否产生待处理记录。
+内置 `yld365-mobiao-assistant` 用于魔表（魔介魔数据 / `f-admin.yld365.cn`）后台，和 OMS 一样走 Browser Agent Runtime，但登录方式是用户名、密码和图片验证码，不是扫码登录。支持侧测试已确认 `https://f-admin.yld365.cn/login` 在 headless `isolated` 路径下可打开，并能看到“魔介魔数据 / 在线表单管理系统”登录页和验证码图片；一轮高分辨率验证码近景识别成功后进入 `https://f-admin.yld365.cn/forms`，页面标题为“我的表单 - 魔介魔数据”。正式 Skill 不应唤起可见浏览器，也不应仅因为 URL 或页面标题包含 `/login` / `登录` 就触发“扫码截图已发送”或“扫码/登录完成后继续”卡片。用户必须在当次需求中提供用户名和密码，Runtime/Skill 不保存凭据。验证码只能基于当前页面截图识别，不要单独访问验证码图片地址、新开标签页查看验证码或主动刷新页面取码，因为这些行为可能导致验证码刷新；验证码识别应优先保存高分辨率验证码近景截图，验证码错误后页面自动刷新时，最多基于新页面重试 3 次。若多模态识别明显不可靠、连续识别不正确或无法确认验证码，应把当前验证码近景截图发给原始用户请求人工输入，收到后复用同一会话和当前页面继续提交；用户未回复、人工输入仍失败或总尝试达到 3 次时停止并保留验证码近景截图和完整页截图。
+
+2.2.14 起敏感动作审批分为“任务启动/可见浏览器授权”和“最终提交前确认”两层。前者允许 Browser Agent 开始访问和准备页面；后者在提交、保存、确认、会员等级变更、权限变更、导出敏感数据等最终动作前触发。若 Browser Agent 返回 `approval` 字段、`approval` 截图，或摘要里出现“等待 Owner 确认 / 暂停审批 / 确认后点击提交”等信号，Runtime 会先发送操作过程视频，再给 Owner 私聊交互卡片。Owner 通过后会复用当前 `session.key` 和当前标签页状态生成 `approvalContinuation` 续跑任务，并把控制权交回 browser-use Agent 继续完成用户原始目标。Runtime 不做手机号、订单号、字段、下拉项等业务表单级校验或点击；模型优先使用当前已准备页面，如果页面状态变化、表单丢失或按钮不可用，可以在同一已登录会话内恢复路径、重新搜索、重新填写并完成目标。权限控制的职责是敏感动作前暂停和 Owner 确认，不应把实现流程做成僵硬的字段校验器；同一已批准动作不会重复要求 Owner 确认，新的超范围敏感动作才再次暂停。拒绝时不会继续提交。扫码续跑卡片会携带 conversation key，点击后原子消费待续跑状态；同一 Bot + conversation key 同时只允许一个 browser-use runner 任务占用 profile，但这个任务锁与浏览器保活是分离的：扫码截图写出 `earlyManualAuthReturn` 后 runner 应主动退出自身并释放任务锁，Chrome/CDP 会话继续保留。若历史 runner 尚未释放，续跑最多短等数秒，随后直接复用保活会话继续，避免两个 runner 同时打开同一 profile 造成 `BrowserStartEvent` timeout，也避免扫码后继续被旧任务锁拖到 10 分钟超时。扫码续跑状态保存的是 Skill 业务 `sessionKey`（如 `yld365-oms`），不是已经派生完成的 `result.session.key`；否则下一轮会把完整 session key 再包裹一次，得到另一个 profile，表现为“用户扫码后继续仍然是二维码页”。扫码等待阶段的客户侧输出应保持极简：发送二维码/登录截图和继续卡片即可，不发送操作过程视频、浏览器会话 key、保活说明或长摘要；真正进入系统并执行查询/操作后才发送过程视频。Browser Agent 的最终 session key 永远包含 Bot、Skill、`chat_id`、`sender_id`、浏览器模式和业务工作台 key；即使 Skill 输出了显式 `sessionKey`，Runtime 也只把它作为当前发送者隔离命名空间内的子键，不允许跨发送者复用登录态。排障时如果用户说“已经到了确认页面但没有卡片”，优先检查结果 `summary` 是否包含等待 Owner 的暂停描述、运行日志中是否出现“已向 Owner 发送 Browser Agent 敏感动作确认请求”，以及 `owner-escalations.json` 是否产生待处理记录；如果用户说“确认后两个任务/没有视频”，检查是否出现“Browser Agent 扫码确认等待原任务释放会话”和同一 conversation key 下是否只有一个 active runner；如果 Owner 通过后没有继续，检查是否重新进入了普通 browser-use Agent、是否命中同一个 session key、是否有 `BrowserStartEvent` 或模型调用超时。
 
 `managed-browser` 使用用户本机 Google Chrome 的可见窗口，但仍然使用 QuarkfanTools 独立 profile，不读取用户日常 Chrome 数据。它只能在用户明确要求拉起可见浏览器、内置浏览器或托管浏览器时使用；用户没有明确要求时，哪怕 Skill 或模型输出 `managed-browser`，Runtime 也会强制降级为 `isolated`，不会向 Owner 请求打开窗口。国家药监局化妆品备案查询 Skill 默认也必须使用 `isolated`；只有用户明确要求可见浏览器时才允许改用 `managed-browser`。只有客户明确要求复用自己的浏览器登录态或“打开我的 Chrome”时，才使用 `user-chrome`。
 
@@ -180,7 +182,7 @@ isolated 和 managed-browser 多轮状态排查重点看结果里的 `session.ke
 
 `user-chrome` 只适合客户现场明确需要用户日常浏览器状态的场景，例如用户明确要求“拉起 Chrome”“打开我的 Chrome”“用本机浏览器/已有浏览器状态”。该模式执行前必须提醒用户不要操作电脑、鼠标、键盘或浏览器窗口。runner 会找到系统 Google Chrome，读取用户 Chrome profile 列表，优先选择 `Default` profile，并由 browser-use 把 profile 复制到临时目录后拉起可见 Chrome；这样不会直接修改用户原始 Chrome profile，也能尽量继承用户浏览器里的登录态。结果会记录 `browserMode`、Chrome profile、实际 user data dir 和 Chrome 可执行路径，便于本地排障确认没有误走 headless/isolated，但这些本机路径不得出现在客户侧回复中。提交、付款、购买、删除、发布、发送消息、权限或密钥变更等敏感动作必须暂停并请求 Owner 确认。用户未明确指定其他语言时，Browser Agent 默认要求中文界面和中文结果；目标站点支持多语言时优先选择或保持简体中文。客户侧任务结果应优先发送操作过程 MP4 和步骤摘要；飞书用户无法看到本机浏览器时，通过视频了解执行状态。
 
-系统设置里的“浏览器 Agent 授权周期（分钟）”用于控制 Owner 通过后的同类任务免审批窗口和保活续期周期，默认 30 分钟，范围 1-1440 分钟。扫码登录等保活场景到期前会按该周期向 Owner 请求续期；通过后继续保活同样时长，拒绝或到期未续期则关闭对应浏览器会话。
+系统设置里的“浏览器 Agent 授权周期（分钟）”用于控制 Owner 通过后的同类任务免审批窗口和保活续期提醒周期，默认 30 分钟，范围 1-1440 分钟。扫码登录等保活场景到期前会按该周期向 Owner 请求续期；通过后继续保活同样时长，拒绝则关闭对应浏览器会话。Owner 暂不处理或授权窗口自然过期时，不再自动销毁浏览器工作台和 profile；后续任务会重新走 Owner 审批后复用。
 
 “能力”页会展示每个 MCP 的诊断状态：
 
@@ -228,7 +230,7 @@ Owner 审批结果只作为人工处理结论回到原提问人，不会自动�
 
 随后再迁移 `config/`、`workspace/` 和 `state/`。迁移完成后会写入 `.legacy-qah-migrated` marker，避免每次启动重复备份。若升级后出现不可恢复的数据问题，应先保留该备份目录，再按其中的 `BACKUP-README.txt` 和目录内容进行人工恢复。
 
-存储管理区分会话数据和文件缓存。会话详情会以弹窗展示结构化时间线、Claude session、workspace 文件清单和旧会话 message id，可按接收消息、Agent 过程、提示、最终回复和错误筛选事件，也可导出当前会话详情 JSON。清理单个、过期或全部会话时，会删除对应 workspace、Claude 会话文件和跟踪的消息附件，但保留：
+存储管理区分会话数据和文件缓存。会话详情会以弹窗展示结构化时间线、Claude session、workspace 文件清单和旧会话 message id，可按接收消息、Agent 过程、提示、最终回复和错误筛选事件，也可导出当前会话详情 JSON。清理单个、过期或全部会话时，会先扫描对应 workspace 下的 `.browser-agent-sessions/*/session.json`，对仍标记保活的浏览器进程发送关闭信号并写入 `closedReason`，再删除 workspace、Claude 会话文件和跟踪的消息附件。清理会话会保留：
 
 - 应用与机器人配置
 - 飞书 OAuth 和 CLI 状态
@@ -249,7 +251,9 @@ Owner 审批结果只作为人工处理结论回到原提问人，不会自动�
 
 “定时任务”页会集中展示各 Bot 的任务、启用状态、计划、目标、投递 chat、上次状态、下次计划时间、失败重试和暂停原因，并提供“立即执行”和编辑入口。任务列表上方会展示当前正在执行中的任务名称、所属 Bot、触发方式和启动时间，便于现场确认手动触发或计划触发是否已经进入 Runtime。存储管理仍会展示最近定时任务运行历史。运行历史读取各 Bot 的 `state/bots/<bot-id>/scheduled-runs.jsonl`，以摘要列表展示任务、Bot、状态、开始时间和耗时；详情通过弹窗查看，Workflow 任务会在详情中包含步骤状态和短输出摘要，手动运行会在详情中标记“手动触发”。列表支持按 Bot 和状态筛选。会话清理和文件缓存清理不会删除这些运行历史。
 
-运行台的“执行日志”工具栏提供“导出排障包”。点击后应用会弹出保存位置选择框，并生成 ZIP 文件，便于用户直接发给支持排查现场问题。排障包包含 `README.txt`、脱敏配置/快照、内存日志、落盘日志、存储统计、定时任务历史、MCP/平台诊断和能力审计摘要。导出时会递归脱敏名称中包含 Secret、Token、API Key、Password、Authorization 等的字段；日志本身仍可能包含用户发送的消息正文、文件名、chat id 或错误详情，客户有严格合规要求时应先自行检查再外发。
+运行台不再提供顶部 Tab 栏，也不再提供混合全部 Bot 的“执行日志”Tab 或全局“对话列表”Tab。控制台默认直接展示 Bot 列表；需要看日志时，在对应 Bot 行右侧点击“日志”按钮，进入该 Bot 的专属日志页；需要看飞书对话时，点击“对话”按钮，进入该 Bot 的专属飞书对话列表页。两个页面标题都会显示机器人名称，避免用户靠内容区小字判断归属。
+
+Bot 专属日志页工具栏提供“导出排障包”。点击后应用会弹出保存位置选择框，并生成 ZIP 文件，便于用户直接发给支持排查现场问题。排障包包含 `README.txt`、脱敏配置/快照、内存日志、落盘日志、存储统计、定时任务历史、MCP/平台诊断和能力审计摘要。导出时会递归脱敏名称中包含 Secret、Token、API Key、Password、Authorization 等的字段；日志本身仍可能包含用户发送的消息正文、文件名、chat id 或错误详情，客户有严格合规要求时应先自行检查再外发。
 
 使用手册最下端提供“完整配置导出 / 导入”，只用于用户明确授权后的深度排查和在支持机器上复现配置。完整配置导出是未脱敏 JSON，包含归一化后的完整 `AppConfig`：MODEL PROVIDER、Bot、飞书/企业微信历史配置、飞书知识连接器、投递路由、Skill 授权、能力授权、命令映射、定时任务定义、MCP 服务、Skill 市场、界面与 Runtime 设置，以及配置中保存的 API Key、App Secret、Token 和 MCP 环境变量值都会包含在内。导出前应用会逐条提示后果，用户全部确认后才显示保存对话框。
 
@@ -317,7 +321,8 @@ Codex App 走 Clash，本机网络恢复后应撤回这些环境变量并重启 
 - 如需导出或预览云文档、云 PPT，可在 Bot 配置的“用户态 OAuth 额外权限”中填写额外 scope，例如 `drive:export:readonly`、`docs:document:export`。多个 scope 支持空格、逗号或换行分隔，保存后需要重新点击用户态 OAuth。
 - 额外 scope 只影响用户态授权请求；对应权限仍必须先在飞书开放平台为该应用开通，否则授权或调用仍会失败。
 - 用户态 OAuth 必须从 QuarkfanTools 配置页发起；不要让聊天用户在 Agent 会话内执行 `lark-cli auth login` 或扫码授权。
-- 确认浏览器完成授权，并检查对应机器人的飞书 CLI 日志。
+- Bot 编辑弹窗会在打开时调用 `lark-cli auth status --json` 检测当前 Bot 专属 HOME 下的用户态 token，并在 OAuth 按钮旁显示“待授权 / 已授权 / 已过期”状态；授权完成后无需去运行台查日志，状态会自动刷新。
+- 状态为“已授权”只代表当前 Bot 有可用用户态 token，不代表该 token 一定包含某个业务任务需要的额外 scope。多维表格读取、写入或用户态发消息失败时，仍应把错误中缺失的 scope 加入“用户态 OAuth 额外权限”后重新授权。
 
 ### 能回复消息但无法读取飞书文档或云 PPT
 

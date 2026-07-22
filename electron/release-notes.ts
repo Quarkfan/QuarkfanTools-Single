@@ -2,16 +2,26 @@ import type { AppInfo } from "./types.js";
 
 const releases: AppInfo["releases"] = [
   {
-    version: "2.2.14",
-    date: "2026-07-19",
+    version: "2.2.15",
+    date: "2026-07-22",
     highlights: [
+      "Bot 编辑弹窗新增飞书用户态 OAuth 授权状态标签：打开弹窗会自动调用 lark-cli auth status 检测当前 Bot 专属 HOME 下的用户态 token，并显示待授权、已授权或已过期。",
+      "用户态 OAuth 授权完成后会自动刷新状态标签；已授权状态展示授权人和 Token 有效期，按钮文案自动切换为重新授权，减少必须去运行台看日志确认的排障成本。",
+      "OAuth 状态展示只表示当前 Bot 有可用用户态 token；多维表格读取、写入或用户态发消息仍需把业务缺失的 scope 加入用户态 OAuth 额外权限后重新授权。",
+      "运行控制台去掉顶部 Tab 栏，不再提供混合全部 Bot 的执行日志或全局对话列表入口；Bot 行新增日志和对话按钮，分别进入该 Bot 专属日志页和飞书对话列表页。",
+      "UI 自动刷新时会保留当前页面和内部滚动列表的位置，避免运行台日志刷新、Bot 状态刷新或 loading 状态切换时把用户从页面中间跳回顶部。",
+      "Browser Agent 现在尊重 Browser Workflow Kit 的 output.sendSummaryVideo。魔表 yld365-mobiao-assistant 默认不发送操作过程视频，只返回结论、必要截图和步骤摘要。",
+      "Browser Agent 浏览器 Skill 契约新增结构化认证流程：browser-workflow.json 通过 authentication.type 和 authentication.flow 描述外部等待、账号密码、验证码、OTP、人工输入等认证形态，Runtime 不再靠 /login 或“登录”关键词猜测扫码链路。",
+      "Browser Workflow Kit 正式固化为浏览器自动化 Skill 的扩展契约：Skill 通过 SKILL.md、browser-workflow.json、knowledge、references 和可选受控 scripts 描述业务流程，Runtime 只承载通用执行、会话、审批、保活、视频和脱敏机制。",
       "Browser Agent 扫码/人工认证续跑兼容飞书群聊 at 前缀：用户回复“@机器人 好了 / 扫码完成”时会直接复用上一轮会话和原始任务继续执行。",
       "新增通用敏感动作暂停点：Browser Agent 在提交、保存、确认、会员等级变更等动作前暂停时，Runtime 会先回传操作过程视频，再自动向 Owner 私聊发送交互卡片。",
-      "Owner 通过敏感动作卡片后，Runtime 会复用同一个浏览器 session 和暂停页面，只核对并执行一次确认/提交；页面状态不一致或疑似已提交时会停止并截图说明。",
+      "Owner 通过敏感动作卡片后，Runtime 会复用同一个浏览器 session，并把控制权交回 Browser Agent 继续完成用户原始目标；Runtime 不做业务字段校验或表单点击。",
       "Agent 不再允许用普通文本声称“已提交 Runtime/已调度浏览器任务”；需要浏览器执行时必须输出结构化 BROWSER_AGENT_TASK，由 Runtime 接管。",
       "浏览器自动化扩展结构收口：扫码续跑、可见浏览器审批、敏感动作二次确认、视频回传、路径脱敏和会话保活属于 Runtime 通用机制；具体客户后台流程继续写在 Skill 的 SKILL.md、browser-workflow.json、knowledge 和 references 中。",
+      "扫码/人工认证截图发出后会立即写入续跑状态，并在原飞书会话追加“扫码/登录完成后继续”交互卡片；点击卡片或在存在待续跑状态时回复“好了/已登录”，都会直通复用上一轮浏览器会话继续执行。",
+      "新增内置 yld365-mobiao-assistant Skill，用于魔表（魔介魔数据 / f-admin.yld365.cn）用户名密码登录、当前页面验证码识别、表单/数据查询截图和受控操作；默认 isolated 无头模式，不在用户未明确要求时唤起可见 Chrome。",
       "browser-use runner 补充敏感动作输出规范，普通任务停在最终按钮前等待 Owner，Owner 通过后的续跑任务不再重复要审批。",
-      "Browser Agent 结果保留当前 URL、标题和历史诊断信息，便于审批续跑从真实暂停页面恢复。"
+      "Browser Agent 结果保留当前 URL、标题和历史诊断信息，便于审批续跑复用真实会话；页面状态变化时允许 Agent 在同一登录态内恢复路径并继续完成目标。"
     ]
   },
   {
@@ -19,7 +29,7 @@ const releases: AppInfo["releases"] = [
     date: "2026-07-17",
     highlights: [
       "重点修复客户 OMS 浏览器 Agent 链路：Browser Agent 会话目录从单条消息目录改为稳定连续会话 workspace，同一飞书会话继续操作 OMS 时复用同一 profile，减少反复扫码登录。",
-      "Owner 免审批范围改为按浏览器真实 session key 计算；同一 Bot、同一会话、同一 OMS 站点即使模型生成了不同 sessionKey，也会命中同一授权周期，避免连续动作反复请求授权。",
+      "Browser Agent 会话身份改为业务工作台 key；已授权 Skill 的 browser-workflow.json 会归一化 sessionKey，域名和跳转 URL 只作为入口或恢复线索。",
       "严格禁止未指定时打开可见浏览器：用户原话没有明确要求拉起浏览器、内置/托管浏览器、Chrome 或本机浏览器时，即使 Skill 输出 managed-browser / user-chrome，Runtime 也会强制降级 isolated，不会请求 Owner 打开窗口。",
       "Browser Agent 三条执行路径都统一发送操作过程 MP4：普通执行、Owner 通过后续跑、Owner 拒绝可见浏览器后的无头降级续跑都会先尝试回复视频，再发送文字结果。",
       "Browser Agent 文本结果不再暴露本机产物目录、截图绝对路径或视频文件路径；视频发送成功时只提示操作过程视频已发送，发送失败时只给出文字结果和运行时检查提示。",
@@ -50,10 +60,10 @@ const releases: AppInfo["releases"] = [
     date: "2026-07-17",
     highlights: [
       "修复 Browser Agent / Owner 审批在部分飞书环境下仍提示无法发给 Owner 的问题；Owner 审批继续使用交互卡片，幂等键改为 50 字符以内的稳定短 hash，并保守化卡片动态文本。",
-      "Owner 通过 Browser Agent 请求后，同一 Bot、同一会话、同一目标站点或会话 key 的同类操作默认 30 分钟内免再次审批。",
+      "Owner 通过 Browser Agent 请求后，同一 Bot、同一会话、同一业务工作台 session key 的同类操作默认 30 分钟内免再次审批。",
       "Browser Agent 存在 startUrl 时会先直接导航并保存起始截图；即使 browser-use 没有返回最终文本，也会返回当前页面信息、截图和 runner 日志，便于扫码登录排障。",
       "默认 Playwright MCP 和 Browser Agent isolated 模式优先使用包内 Playwright headless shell，不拉起用户 Chrome 窗口；user-chrome 仅用于明确需要用户日常浏览器状态的场景。",
-      "Browser Agent 保活会话与 Owner 授权周期绑定：到期前自动请求续期，通过后继续保活，拒绝或到期未续期则关闭浏览器会话。",
+      "Browser Agent 保活会话到期前会请求 Owner 续期；Owner 拒绝才关闭浏览器会话，暂不处理只会让免审批窗口过期，工作台和 profile 继续保留。",
       "Browser Agent 默认使用中文界面和中文结果；目标站点支持多语言时，除非用户明确要求其他语言，否则优先保持简体中文。",
       "修正 user-chrome 链路：明确要求拉起 Chrome 时会使用系统 Google Chrome，并复制用户 Chrome profile 到临时目录后拉起可见浏览器，结果中展示 Chrome profile 和实际运行目录。",
       "系统设置新增浏览器 Agent 授权周期，默认 30 分钟，可配置 Owner 免审批窗口和保活续期周期。",

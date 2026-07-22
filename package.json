@@ -1,6 +1,6 @@
 {
   "name": "quarkfantools",
-  "version": "2.2.14",
+  "version": "2.2.15",
   "private": true,
   "description": "Local macOS Feishu skill agent powered by Claude Agent SDK",
   "main": "dist-electron/main.js",

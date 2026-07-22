@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdir, rm, utimes, writeFile } from "node:fs/promises";
+import { access, mkdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
 import { workspaceSessionId } from "../conversation.js";
-import { clearExpiredCustomAppArtifactStorage, clearMessageCursorStorage, clearSelectedCustomAppArtifactStorage, storageSessionDetailsByChat, storageStats } from "../storage.js";
+import { clearExpiredCustomAppArtifactStorage, clearMessageCursorStorage, clearSelectedCustomAppArtifactStorage, clearSelectedSessionStorage, storageSessionDetailsByChat, storageStats } from "../storage.js";
 import type { AppConfig } from "../types.js";
 
 test("storage tracks and clears expired custom app artifacts", async () => {
@@ -84,6 +84,38 @@ test("storage clears selected custom app artifacts without removing unselected w
   stats = await storageStats(testConfig(7));
   assert.equal(stats.customAppArtifacts.some((item) => item.botId === botId && item.appId === "template.wechat-draft-assistant"), false);
   assert.equal(stats.customAppArtifacts.some((item) => item.botId === botId && item.appId === "template.other-app"), true);
+
+  await rm(path.resolve("bots", botId), { recursive: true, force: true });
+  await rm(path.resolve("state", "bots", botId), { recursive: true, force: true });
+});
+
+test("storage clears selected sessions and closes browser agent session metadata first", async () => {
+  const botId = `storage-selected-session-${Date.now()}`;
+  const conversationKey = "oc_1:ou_1";
+  const stateRoot = path.resolve("state", "bots", botId);
+  const workspace = path.resolve("bots", botId, "sessions", workspaceSessionId(conversationKey));
+  await mkdir(path.join(workspace, ".browser-agent-sessions", "browser-session"), { recursive: true });
+  await mkdir(stateRoot, { recursive: true });
+  await writeFile(path.join(stateRoot, "sessions.json"), `${JSON.stringify({
+    [conversationKey]: {
+      sessionId: "claude-session",
+      updatedAt: new Date().toISOString(),
+      messageIds: []
+    }
+  }, null, 2)}\n`);
+  await writeFile(path.join(workspace, ".browser-agent-sessions", "browser-session", "session.json"), `${JSON.stringify({
+    key: "browser-session",
+    profileDir: path.join(workspace, ".browser-agent-sessions", "browser-session", "profile"),
+    pid: null,
+    keptAlive: true
+  }, null, 2)}\n`);
+
+  const selected = (await storageStats(testConfig(7))).sessions.find((item) => item.botId === botId);
+  assert.ok(selected);
+  assert.equal(await clearSelectedSessionStorage([selected.id]), 1);
+  await assert.rejects(access(workspace));
+  const sessions = await readFile(path.join(stateRoot, "sessions.json"), "utf8").catch(() => "{}");
+  assert.equal(sessions.trim(), "{}");
 
   await rm(path.resolve("bots", botId), { recursive: true, force: true });
   await rm(path.resolve("state", "bots", botId), { recursive: true, force: true });

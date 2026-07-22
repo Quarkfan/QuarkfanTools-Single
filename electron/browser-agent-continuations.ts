@@ -14,6 +14,45 @@ export interface BrowserAgentContinuation {
   expiresAt?: string;
 }
 
+export function browserAgentContinuationCard(task: BrowserAgentTaskRequest, conversationKey?: string): unknown {
+  const title = task.startUrl ? "扫码/登录完成后继续" : "人工认证完成后继续";
+  return {
+    config: { wide_screen_mode: true },
+    header: { template: "blue", title: { tag: "plain_text", content: "浏览器 Agent 等待认证" } },
+    elements: [
+      { tag: "div", text: { tag: "plain_text", content: "二维码或登录页面已发送。请完成扫码/人工认证后点击下方按钮，浏览器 Agent 将复用当前会话继续执行原任务。" } },
+      { tag: "div", text: { tag: "plain_text", content: "如果二维码过期，请回复“超时了”或重新发起任务。" } },
+      {
+        tag: "action",
+        actions: [{
+          tag: "button",
+          text: { tag: "plain_text", content: title },
+          type: "primary",
+          value: {
+            qft_browser_agent_continue: "扫码完成了继续",
+            ...(conversationKey ? { qft_browser_agent_continue_key: conversationKey } : {})
+          }
+        }]
+      }
+    ]
+  };
+}
+
+export function browserAgentContinuationCommandFromCardAction(payload: any): string {
+  const value = payload?.event?.action?.value ?? payload?.event?.action ?? payload?.action?.value ?? payload?.action ?? {};
+  return typeof value?.qft_browser_agent_continue === "string" ? value.qft_browser_agent_continue.trim() : "";
+}
+
+export function browserAgentContinuationKeyFromCardAction(payload: any): string {
+  const value = payload?.event?.action?.value ?? payload?.event?.action ?? payload?.action?.value ?? payload?.action ?? {};
+  return typeof value?.qft_browser_agent_continue_key === "string" ? value.qft_browser_agent_continue_key.trim() : "";
+}
+
+export function isBrowserAgentContinuationCardActionEvent(payload: any): boolean {
+  const eventType = payload?.header?.event_type ?? payload?.event_type ?? "";
+  return eventType === "card.action.trigger" && Boolean(browserAgentContinuationCommandFromCardAction(payload));
+}
+
 export function isBrowserAgentContinuationConfirmation(text: string): boolean {
   const normalized = normalizeBrowserAgentContinuationText(text);
   if (!normalized || normalized.length > 120) return false;
@@ -81,6 +120,7 @@ export function buildBrowserAgentContinuationTask(record: BrowserAgentContinuati
     persistSession: true,
     keepAlive: true,
     manualAuthContinuation: true,
+    requireOwnerApproval: false,
     source: "agent",
     requester: {
       ...task.requester,

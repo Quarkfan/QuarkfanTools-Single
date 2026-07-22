@@ -108,7 +108,7 @@ function normalizeBrowserWorkflowGovernance(
       "打开", "访问", "登录", "扫码", "二维码", "认证", "查询", "查看", "操作", "点击", "填写",
       "截图", "调整", "修改", "变更", "提交", "保存", "删除", "导出", "执行"
     ],
-    manualAuthTriggers: ["扫码", "二维码", "企业微信登录", "微信登录", "登录", "授权", "OAuth", "SSO"],
+    manualAuthTriggers: ["扫码", "二维码", "企业微信登录", "微信登录", "OAuth", "SSO"],
     sensitiveActionTriggers: [
       "会员调整", "修改会员等级", "变更级别", "账号角色", "权限", "价格", "库存", "订单状态",
       "提交", "保存", "确认", "删除", "启用", "禁用", "导出"
@@ -285,9 +285,9 @@ function defaultSkillReviewRules(): SkillReviewRule[] {
     },
     {
       id: "browser-agent-skill-contract",
-      title: "浏览器自动化 Skill 结构规范",
+      title: "Browser Workflow Kit 结构规范",
       enabled: true,
-      rule: "涉及 BROWSER_AGENT_TASK、browser-use、网页后台、OMS、政务查询、客户系统操作或浏览器自主操作的 Skill，必须遵守 docs/browser-agent-skill-architecture.md：业务流程沉到 Skill 自己的 SKILL.md、knowledge/ 和 references/；默认 browserMode 为 isolated；提供稳定 sessionKey；声明人工认证两阶段、扫码后继续目标、敏感动作 Owner 确认、最大步骤/重试/终止条件；客户侧结果不得暴露本机产物目录、截图绝对路径或视频路径；必须提供 browser-workflow.json 描述入口、登录后页面、认证、敏感动作和终止条件，并按 runtime.browserWorkflowGovernance 声明 runtimeOnly、forbiddenTools 和 confirmationMode。"
+      rule: "涉及 BROWSER_AGENT_TASK、browser-use、网页后台、OMS、政务查询、客户系统操作或浏览器自主操作的 Skill，必须遵守 docs/browser-agent-skill-architecture.md 的 Browser Workflow Kit：业务流程沉到 Skill 自己的 SKILL.md、knowledge/ 和 references/；默认 browserMode 为 isolated；提供稳定 sessionKey；声明 authentication.type 和 authentication.flow，用结构化流程区分 external-wait、credential-login、captcha-assisted、otp-assisted、manual-input 等认证形态；声明敏感动作 Owner 确认、最大步骤/重试/终止条件；客户侧结果不得暴露本机产物目录、截图绝对路径或视频路径；必须提供 browser-workflow.json 描述入口、登录后页面、认证、敏感动作和终止条件，并按 runtime.browserWorkflowGovernance 声明 runtimeOnly、forbiddenTools 和 confirmationMode；如声明 scripts，只能使用 Skill 目录内 scripts/ 相对路径、node/python runtime、受限权限和有限 timeout。"
     }
   ];
 }

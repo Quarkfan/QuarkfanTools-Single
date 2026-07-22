@@ -1,6 +1,6 @@
 import "./style.css";
 import logoUrl from "../logo.png";
-import type { AppConfig, AppInfo, BotConfig, BrowserWorkflowGovernanceConfig, CapabilityAuditReport, CapabilityAuditSummary, CustomAppPreview, LarkChatListItem, LarkChatListResult, LogEntry, McpServerDiagnostic, PlatformConnectorDiagnostic, RuntimeSnapshot, ScheduledTask, ScheduledTaskRunSummary, SessionTranscriptEvent, SkillReviewResult, SkillPreview, StorageSessionDetail, StorageStats, SuitePreview, WeComChatListResult } from "../electron/types";
+import type { AppConfig, AppInfo, BotConfig, BrowserWorkflowGovernanceConfig, CapabilityAuditReport, CapabilityAuditSummary, CustomAppPreview, LarkChatListItem, LarkChatListResult, LarkUserOAuthStatus, LogEntry, McpServerDiagnostic, PlatformConnectorDiagnostic, RuntimeSnapshot, ScheduledTask, ScheduledTaskRunSummary, SessionTranscriptEvent, SkillReviewResult, SkillPreview, StorageSessionDetail, StorageStats, SuitePreview, WeComChatListResult } from "../electron/types";
 
 const app = document.querySelector<HTMLDivElement>("#app")!;
 let snapshot: RuntimeSnapshot;
@@ -23,7 +23,7 @@ type MarketSource = "all" | "local" | "market" | "builtin" | "unused";
 let marketSource: MarketSource = "all";
 let marketSearch = "";
 let activeCapabilitySection: "overview" | "diagnostics" | "mcp" | "suites" | "apps" | "audit" = "overview";
-let activeConsoleSection: "bots" | "logs" | "chats" = "bots";
+let activeConsoleSection: "bots" | "botLogs" | "botChats" = "bots";
 let activeConfigSection: "model" | "system" | "customApps" | "market" | "mcp" | "bots" = "model";
 let activeStorageSection: "cleanup" | "sessions" | "cache" | "artifacts" | "runs" = "cleanup";
 let activeScheduledSection: "tasks" | "runs" = "tasks";
@@ -40,6 +40,7 @@ let helpTopicKey = "";
 let showManual = false;
 let sessionDetailForPreview: StorageSessionDetail | null = null;
 let larkChatListStatus: Record<string, { level: LogEntry["level"]; text: string; result?: LarkChatListResult }> = {};
+let larkUserOAuthStatus: Record<string, LarkUserOAuthStatus | { tokenStatus: "checking"; message?: string }> = {};
 let selectedLarkChat: { botId: string; chatId: string } | null = null;
 let larkChatSessionDetails: Record<string, StorageSessionDetail[]> = {};
 let larkChatTimelineMode: "grouped" | "merged" = "grouped";
@@ -138,6 +139,83 @@ function parseScopes(value: string): string[] {
   return [...new Set(value.split(/[\s,]+/).map((item) => item.trim()).filter(Boolean))];
 }
 
+function formatOAuthExpiry(value?: string): string {
+  if (!value) return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return date.toLocaleString("zh-CN", {
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit"
+  });
+}
+
+function renderLarkUserOAuthStatus(bot: BotConfig): string {
+  const status = larkUserOAuthStatus[bot.id];
+  if (!status || status.tokenStatus === "checking") {
+    return `<span class="oauth-status-badge checking" id="lark-oauth-status-${escapeHtml(bot.id)}">${status?.tokenStatus === "checking" ? "检测中" : "待检测"}</span>`;
+  }
+  if (status.tokenStatus === "valid") {
+    const name = status.userName || status.userOpenId || "已授权用户";
+    const expiry = formatOAuthExpiry(status.expiresAt);
+    return `<span class="oauth-status-badge valid" id="lark-oauth-status-${escapeHtml(bot.id)}" title="${escapeHtml(expiry ? `Token 有效期：${expiry}` : "Token 当前有效")}">已授权 · ${escapeHtml(name)}${expiry ? `<small>有效期 ${escapeHtml(expiry)}</small>` : ""}</span>`;
+  }
+  if (status.tokenStatus === "expired") {
+    return `<span class="oauth-status-badge expired" id="lark-oauth-status-${escapeHtml(bot.id)}" title="${escapeHtml(status.message ?? "")}">已过期，请重新授权</span>`;
+  }
+  return `<span class="oauth-status-badge missing" id="lark-oauth-status-${escapeHtml(bot.id)}" title="${escapeHtml(status.message ?? "")}">待授权</span>`;
+}
+
+function larkUserOAuthButtonLabel(bot: BotConfig): string {
+  const status = larkUserOAuthStatus[bot.id];
+  return status?.tokenStatus === "valid" || status?.tokenStatus === "expired" ? "重新授权" : "用户态 OAuth";
+}
+
+async function refreshLarkUserOAuthStatus(botId: string, options: { renderAfter?: boolean } = {}): Promise<void> {
+  const bot = snapshot.config.bots.find((item) => item.id === botId);
+  if (!bot || (bot.provider ?? "lark") !== "lark") return;
+  larkUserOAuthStatus = { ...larkUserOAuthStatus, [botId]: { tokenStatus: "checking" } };
+  if (options.renderAfter) render();
+  try {
+    larkUserOAuthStatus = { ...larkUserOAuthStatus, [botId]: await window.quarkfanTools.larkUserAuthStatus(botId) };
+  } catch (error) {
+    larkUserOAuthStatus = {
+      ...larkUserOAuthStatus,
+      [botId]: { tokenStatus: "unknown", message: error instanceof Error ? error.message : String(error) }
+    };
+  }
+  if (options.renderAfter || editingBotId === botId) render();
+}
+
+async function refreshLarkChatListForBot(botId: string, options: { alertOnError?: boolean } = {}): Promise<void> {
+  const bot = snapshot.config.bots.find((item) => item.id === botId);
+  if (!bot || (bot.provider ?? "lark") !== "lark" || !botCanViewLarkChatList(bot)) {
+    render();
+    return;
+  }
+  await withUiPending(`lark-chat-list:${bot.id}`, async () => {
+    larkChatListStatus = {
+      ...larkChatListStatus,
+      [bot.id]: { level: "info", text: "正在获取飞书对话列表..." }
+    };
+    try {
+      const result = await window.quarkfanTools.larkChatList(bot.id);
+      larkChatListStatus = {
+        ...larkChatListStatus,
+        [bot.id]: { level: "success", text: `获取 ${result.chats.length} 个对话，${new Date(result.fetchedAt).toLocaleString()}。`, result }
+      };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      larkChatListStatus = {
+        ...larkChatListStatus,
+        [bot.id]: { level: "error", text: message }
+      };
+      if (options.alertOnError !== false) window.alert(message);
+    }
+  });
+}
+
 function parseGovernanceList(value: FormDataEntryValue | null): string[] {
   return [...new Set(String(value ?? "").split(/[\n,]+/).map((item) => item.trim()).filter(Boolean))];
 }
@@ -222,7 +300,77 @@ function applyTheme(config: AppConfig): void {
   document.documentElement.dataset.theme = effective;
 }
 
+const scrollRestoreSelectors = [
+  "main",
+  ".skill-list",
+  ".logs",
+  ".lark-chat-list",
+  ".lark-chat-detail",
+  ".bot-editor-body",
+  ".bot-editor-nav",
+  ".capability-nav",
+  ".capability-content",
+  ".session-list",
+  ".run-history-list",
+  ".storage-list",
+  ".manual-content",
+  ".release-list",
+  ".preview-content",
+  ".help-content"
+] as const;
+
+function renderScrollScope(): string {
+  if (activeView === "console") return `${activeView}:${activeConsoleSection}`;
+  if (activeView === "skills") return `${activeView}:${marketSource}`;
+  if (activeView === "capabilities") return `${activeView}:${activeCapabilitySection}`;
+  if (activeView === "scheduled") return `${activeView}:${activeScheduledSection}`;
+  if (activeView === "config") return `${activeView}:${activeConfigSection}`;
+  if (activeView === "storage") return `${activeView}:${activeStorageSection}`;
+  return activeView;
+}
+
+function currentRenderedScrollScope(): string {
+  return document.querySelector<HTMLElement>("main")?.dataset.scrollScope ?? renderScrollScope();
+}
+
+function scrollRestoreKey(scope: string, element: Element, selector: string, index: number): string {
+  const id = element.getAttribute("id");
+  if (id) return `${scope}:id:${id}`;
+  return `${scope}:${selector}:${index}`;
+}
+
+function captureScrollState(): Map<string, { top: number; left: number }> {
+  const state = new Map<string, { top: number; left: number }>();
+  const scope = currentRenderedScrollScope();
+  for (const selector of scrollRestoreSelectors) {
+    document.querySelectorAll<HTMLElement>(selector).forEach((element, index) => {
+      if (element.scrollTop <= 0 && element.scrollLeft <= 0) return;
+      state.set(scrollRestoreKey(scope, element, selector, index), {
+        top: element.scrollTop,
+        left: element.scrollLeft
+      });
+    });
+  }
+  return state;
+}
+
+function restoreScrollState(state: Map<string, { top: number; left: number }>): void {
+  if (state.size === 0) return;
+  requestAnimationFrame(() => {
+    const scope = currentRenderedScrollScope();
+    for (const selector of scrollRestoreSelectors) {
+      document.querySelectorAll<HTMLElement>(selector).forEach((element, index) => {
+        const position = state.get(scrollRestoreKey(scope, element, selector, index));
+        if (!position) return;
+        element.scrollTop = Math.min(position.top, Math.max(0, element.scrollHeight - element.clientHeight));
+        element.scrollLeft = Math.min(position.left, Math.max(0, element.scrollWidth - element.clientWidth));
+      });
+    }
+  });
+}
+
 function render(): void {
+  const scrollState = captureScrollState();
   applyTheme(snapshot.config);
   const isConfigured = configured(snapshot.config);
   const enabledBotCount = snapshot.config.bots.filter((bot) => bot.enabled).length;
@@ -252,7 +400,7 @@ function render(): void {
         <button class="version-button" id="show-release-notes">VERSION ${escapeHtml(applicationInfo.version)}</button>
       </div>
     </aside>
-    <main>
+    <main data-scroll-scope="${escapeHtml(renderScrollScope())}">
       <header>
         <div>
           <p class="eyebrow">MACOS / FEISHU / CLAUDE</p>
@@ -274,6 +422,7 @@ function render(): void {
   `;
   bindEvents();
   filterMarketSkills();
+  restoreScrollState(scrollState);
   if (editingBotId) {
     requestAnimationFrame(() => {
       const body = document.querySelector<HTMLElement>(".bot-editor-body");
@@ -1305,19 +1454,21 @@ function renderManual(): string {
             <p>Skill 必须包含 <code>SKILL.md</code>。本地导入或 Git 市场同步后默认不会授权给任何 Bot，需要在 Bot 编辑弹窗里显式勾选。</p>
             <p>Git 技能市场只支持 HTTPS 仓库。仓库根目录、一级子目录、二级子目录中的 <code>SKILL.md</code> 会被发现；更深层级当前不会扫描。</p>
             <p>技能市场列表可按来源筛选，点击 Skill 可预览说明和文件清单。正在被 Bot 使用的本地 Skill 不能直接删除，需要先取消授权。</p>
-            <p><strong>Skill 规则校验</strong>位于技能市场顶部。规则用自然语言描述，可勾选启用；导入本地 Skill 后会自动评审，也可手动点击“规则校验”。专业知识问答默认要求区分内部知识和外部知识来源；浏览器自动化 Skill 默认要求拆分结构化流程、认证续跑、敏感动作确认和结果脱敏。本地导入 Skill 命中可修复问题时，可点击“一键修改”。</p>
-            <p><strong>浏览器自动化 Skill 扩展：</strong>新增客户后台、政务查询或业务系统 Skill 时，建议在 Skill 目录提供 <code>browser-workflow.json</code>，声明 <code>triggers</code>、<code>excludeTriggers</code>、入口、登录后页面、人工认证、敏感动作和终止条件。系统设置里的“浏览器 Skill 扩展治理”可配置默认 <code>runtimeOnly</code>、禁用工具、审批模式，以及通用后台、操作意图、人工认证和敏感动作触发词。命中后应用会禁用默认 Playwright MCP，改由 Browser Agent Runtime 承接。</p>
+            <p><strong>Skill 规则校验</strong>位于技能市场顶部。规则用自然语言描述，可勾选启用；导入本地 Skill 后会自动评审，也可手动点击“规则校验”。专业知识问答默认要求区分内部知识和外部知识来源；Browser Workflow Kit 默认要求拆分结构化流程、认证 flow、敏感动作确认、终止条件、结果脱敏和受控脚本边界。本地导入 Skill 命中可修复问题时，可点击“一键修改”。</p>
+            <p><strong>Browser Workflow Kit：</strong>新增客户后台、政务查询或业务系统 Skill 时，建议在 Skill 目录提供 <code>browser-workflow.json</code>，声明 <code>triggers</code>、<code>excludeTriggers</code>、业务 <code>sessionKey</code>、入口、登录后页面、<code>authentication.type</code>、<code>authentication.flow</code>、敏感动作和终止条件。<code>sessionKey</code> 应是业务工作台标识，域名和跳转 URL 只作为入口或恢复线索。可选 <code>scripts/</code> 只能作为受控辅助脚本，不承载点击、提交或绕过审批的主流程。系统设置里的“浏览器 Skill 扩展治理”可配置默认 <code>runtimeOnly</code>、禁用工具、审批模式，以及通用后台、操作意图、人工认证和敏感动作触发词。命中后应用会禁用默认 Playwright MCP，改由 Browser Agent Runtime 承接。</p>
           </section>
           <section>
-            <h3>浏览器 Agent 与 OMS</h3>
+            <h3>浏览器 Agent 与业务后台</h3>
             <p>浏览器 Agent 用于网页查询、网页操作、生成操作手册、扫码登录后的继续任务，以及客户后台类流程。普通用户不需要安装 Python、browser-use、Playwright 或 ffmpeg；安装包会内置这些运行时。客户机器需要安装 Google Chrome，这是当前唯一允许的外部前置条件。</p>
-            <p>使用前需要在 Bot 编辑弹窗的“能力”分组显式勾选“浏览器 Agent 自动化”，并按需授权 <code>browser-tools</code> 或具体业务 Skill。赢丽多 OMS 使用内置 <code>yld365-oms-assistant</code>，需要同时授权该 Skill，并配置 Owner open_id，便于可见浏览器和敏感动作审批。</p>
-            <p>默认模式是 <code>isolated</code>：应用使用本机 Chrome 的无头隔离 profile，不会打开用户看得见的 Chrome 窗口，也不会读取用户日常 Chrome 登录态。同一 Bot、同一飞书会话和同一发送者会复用稳定浏览器会话，扫码、OAuth 或 SSO 登录态会保存在受控 profile 中，下一轮继续任务优先复用。</p>
+            <p>使用前需要在 Bot 编辑弹窗的“能力”分组显式勾选“浏览器 Agent 自动化”，并按需授权 <code>browser-tools</code> 或具体业务 Skill。赢丽多 OMS 使用内置 <code>yld365-oms-assistant</code>；魔表使用内置 <code>yld365-mobiao-assistant</code>。这些业务后台 Skill 都需要显式授权给对应 Bot，并建议配置 Owner open_id，便于可见浏览器和敏感动作审批。</p>
+            <p>默认模式是 <code>isolated</code>：应用使用本机 Chrome 的无头隔离 profile，不会打开用户看得见的 Chrome 窗口，也不会读取用户日常 Chrome 登录态。同一 Bot、同一飞书会话、同一发送者和同一业务工作台 <code>sessionKey</code> 会复用稳定浏览器会话，扫码、OAuth 或 SSO 登录态会保存在受控 profile 中，下一轮继续任务优先复用。</p>
             <p>只有用户明确说“拉起浏览器”“打开可见浏览器”“用我的 Chrome”“使用已有浏览器状态”等，才会进入可见浏览器链路，并先向 Owner 请求确认。Owner 拒绝可见浏览器不等于拒绝任务，应用会降级为无头隔离模式继续尝试。可见浏览器执行期间，用户不要操作电脑、鼠标、键盘或浏览器窗口，避免影响自动化点击和填写。</p>
             <p>OMS 扫码登录时，Agent 会打开 <code>https://a.yld365.cn/login/login</code>，确认二维码后把截图回复到原飞书会话并停留等待。用户扫码完成后回复“好了”“已登录”“认证成功”即可继续同一任务；如果二维码过期，回复“超时了”或重新发起任务，Agent 会重新打开登录页截图。</p>
-            <p>涉及提交、付款、删除、发布、发送消息、权限、密钥、会员等级调整等敏感动作时，Agent 必须先截图展示将要操作的页面和关键字段，暂停等待 Owner 交互卡片确认。操作过程视频会先返回原会话；Owner 通过后 Runtime 会复用同一浏览器会话和暂停页面，只核对并执行一次确认/提交，拒绝则不会继续提交。同一会话同类浏览器任务的启动授权周期可在系统设置中配置，默认 30 分钟。</p>
-            <p>扩展同类后台 Skill 时，不需要修改 Runtime 代码。将具体系统的菜单、字段、搜索策略、登录后继续目标和停止条件写入 Skill 自己的 <code>SKILL.md</code>、<code>knowledge/</code>、<code>references/</code> 和 <code>browser-workflow.json</code>；全局扩展点在系统设置中配置，并会随完整配置导出 / 导入一起迁移。</p>
-            <p>客户侧结果应包含结论、实际菜单路径、关键步骤摘要和操作过程视频。普通回复不展示本机产物目录、截图绝对路径或视频文件路径；这些路径只保留在本机日志和排障包中。</p>
+            <p>魔表登录时，Agent 会打开 <code>https://f-admin.yld365.cn/login</code>，使用用户当次提供的用户名和密码，并从当前页面可见验证码截图中识别验证码。用户名和密码不会写入 Skill、知识库或文档；验证码不会通过单独访问图片地址、新开标签页或刷新页面取码。验证码错误后可基于页面自动刷新的新验证码有限重试，最多 3 次；如果识别明显不可靠，会把验证码近景截图发给原始用户，请用户输入本次页面看到的验证码后继续。</p>
+            <p>涉及提交、付款、删除、发布、发送消息、权限、密钥、会员等级调整等敏感动作时，Agent 必须先截图展示将要操作的页面和关键字段，暂停等待 Owner 交互卡片确认。需要过程视频的 workflow 会先把视频返回原会话；Owner 通过后 Runtime 会复用同一浏览器会话和当前标签页状态，只核对并执行一次确认/提交，不会重新打开暂停页 URL；拒绝则不会继续提交。同一会话同类浏览器任务的启动授权周期可在系统设置中配置，默认 30 分钟。</p>
+            <p>浏览器工作台默认保留到 Owner 明确终止。授权周期到期前会向 Owner 请求续期；通过后继续保活，拒绝才关闭会话。Owner 暂不处理时只是免审批窗口过期，登录 profile 和业务工作台仍保留，后续任务重新审批后复用。</p>
+            <p>扩展同类后台 Skill 时，不需要修改 Runtime 代码。按 Browser Workflow Kit 将具体系统的菜单、字段、搜索策略、登录后继续目标、认证 flow、业务 <code>sessionKey</code> 和停止条件写入 Skill 自己的 <code>SKILL.md</code>、<code>knowledge/</code>、<code>references/</code> 和 <code>browser-workflow.json</code>；确需本地预处理时再声明受控 <code>scripts/</code>。全局扩展点在系统设置中配置，并会随完整配置导出 / 导入一起迁移。</p>
+            <p>客户侧结果应包含结论、实际菜单路径、关键步骤摘要和必要截图；是否发送操作过程视频由具体 workflow 的 <code>output.sendSummaryVideo</code> 控制。普通回复不展示本机产物目录、截图绝对路径或视频文件路径；这些路径只保留在本机日志和排障包中。</p>
           </section>
           <section>
             <h3>能力与自定义应用</h3>
@@ -1358,8 +1509,8 @@ function renderManual(): string {
           </section>
           <section>
             <h3>运行台</h3>
-            <p>运行台显示在线 Bot、可用 Skills、运行中任务和排队任务。点击 Bot 可查看该 Bot 的独立日志，并按日志等级筛选。</p>
-            <p>“对话列表”需要先在 Bot 编辑弹窗的“能力”分组显式授权“飞书对话列表诊断”。授权后，运行台会用该 Bot 的 bot 身份获取飞书群聊和私聊列表；选中对话后只按 <code>chat_id</code> 关联本机已有会话记录，不会额外拉取远端消息正文。群聊可按发送者分组，也可合并为时间线。</p>
+            <p>运行台默认直接展示 Bot 列表、在线 Bot、可用 Skills、运行中任务和排队任务。每个 Bot 行都有“日志”和“对话”按钮，点击后进入该 Bot 的专属日志页或飞书对话列表页，页面标题会显示机器人名称。</p>
+            <p>“对话”入口需要先在 Bot 编辑弹窗的“能力”分组显式授权“飞书对话列表诊断”。授权后，运行台会用该 Bot 的 bot 身份获取飞书群聊和私聊列表；选中对话后只按 <code>chat_id</code> 关联本机已有会话记录，不会额外拉取远端消息正文。群聊可按发送者分组，也可合并为时间线。</p>
             <p>收到 IM 消息后，应用会尽量给原消息添加处理中标记；平台不支持时会静默跳过。处理完成后回复结果。多人同时提问时，超出并发上限的任务会排队。</p>
             <p>如果某个群成员 @ 飞书机器人后只看到平台提示“需要机器人主人的允许”，且运行台没有“收到飞书消息”，说明消息未到达 QuarkfanTools，本地监听和模型不会参与处理。请检查飞书应用是否已发布，且可用范围包含该群成员或所在组织。</p>
           </section>
@@ -1821,11 +1972,6 @@ function renderConsole(): string {
       <article><span>运行中任务</span><strong>${snapshot.activeTasks}</strong></article>
       <article><span>排队任务 / 模型</span><strong>${snapshot.queuedTasks} / ${escapeHtml(snapshot.config.model.model || "未配置")}</strong></article>
     </section>
-    ${pageTabs([
-      { id: "bots", label: "机器人", meta: `${snapshot.config.bots.length} 个` },
-      { id: "logs", label: "执行日志", meta: `${botLogs.length} 条` },
-      { id: "chats", label: "对话列表", meta: selectedBot ? (larkChatListStatus[selectedBot.id]?.result?.chats.length ?? 0).toString() : "0" }
-    ], activeConsoleSection, "data-console-section")}
     <section class="workspace">
       <div class="panel skill-panel page-tab-panel ${activeConsoleSection === "bots" ? "active" : ""}">
         <div class="panel-title"><span>BOT REGISTRY</span><small>${snapshot.config.bots.length} configured</small></div>
@@ -1837,21 +1983,24 @@ function renderConsole(): string {
                 <strong>${statusDot(snapshot.connectedBotIds.includes(bot.id))}${escapeHtml(bot.name)}</strong>
                 <p>${bot.skillNames.length} 个 Skill / ${bot.capabilityRefs?.filter((ref) => ref.enabled).length ?? 0} 个能力引用 / ${snapshot.runningBotIds.includes(bot.id) ? "监听中" : botCanStart(bot) ? "未启动" : botStartBlockReason(bot)}</p>
               </div>
-              <div class="scheduled-task-list-actions">
+              <div class="scheduled-task-list-actions bot-runtime-actions">
                 ${snapshot.runningBotIds.includes(bot.id) && (bot.provider ?? "lark") === "lark"
-                  ? `<button class="ghost bot-backfill" data-id="${escapeHtml(bot.id)}">补处理历史 Beta</button>`
+                  ? `<button class="ghost bot-action bot-action-muted bot-backfill" data-id="${escapeHtml(bot.id)}">补处理历史 Beta</button>`
                   : ""}
+                <button class="ghost bot-action bot-action-link bot-logs" data-id="${escapeHtml(bot.id)}">日志</button>
+                <button class="ghost bot-action bot-action-link bot-chats" data-id="${escapeHtml(bot.id)}">对话</button>
                 ${snapshot.runningBotIds.includes(bot.id)
-                  ? `<button class="danger bot-stop" data-id="${escapeHtml(bot.id)}">停止</button>`
-                  : `<button class="primary bot-start" data-id="${escapeHtml(bot.id)}" ${botCanStart(bot) ? "" : "disabled"} title="${escapeHtml(botCanStart(bot) ? "启动监听" : botStartBlockReason(bot))}">启动</button>`}
+                  ? `<button class="danger bot-action bot-action-danger bot-stop" data-id="${escapeHtml(bot.id)}">停止</button>`
+                  : `<button class="primary bot-action bot-action-main bot-start" data-id="${escapeHtml(bot.id)}" ${botCanStart(bot) ? "" : "disabled"} title="${escapeHtml(botCanStart(bot) ? "启动监听" : botStartBlockReason(bot))}">启动</button>`}
               </div>
             </div>`).join("") || `<div class="empty">前往配置页添加机器人。</div>`}
         </div>
       </div>
-      <div class="panel log-panel page-tab-panel ${activeConsoleSection === "logs" ? "active" : ""}">
+      <div class="panel log-panel page-tab-panel ${activeConsoleSection === "botLogs" ? "active" : ""}">
         <div class="panel-title log-title">
-          <span>${selectedBot ? `${escapeHtml(selectedBot.name)} / EXECUTION LOG` : "EXECUTION LOG"}</span>
+          <span>${selectedBot ? `${escapeHtml(selectedBot.name)} 的日志` : "Bot 日志"}</span>
           <div class="log-controls">
+            <button type="button" class="ghost compact back-console-bots">返回机器人</button>
             <button type="button" class="ghost compact" id="export-diagnostics">导出排障包</button>
             <select id="log-level">
               <option value="all" ${logLevel === "all" ? "selected" : ""}>全部等级</option>
@@ -1871,10 +2020,13 @@ function renderConsole(): string {
             </div>`).join("") || `<div class="empty">${selectedBot ? "当前筛选条件下没有该机器人的日志。" : "请先配置机器人。"}</div>`}
         </div>
       </div>
-      <div class="panel log-panel page-tab-panel ${activeConsoleSection === "chats" ? "active" : ""}">
+      <div class="panel log-panel page-tab-panel ${activeConsoleSection === "botChats" ? "active" : ""}">
         <div class="panel-title log-title">
-          <span>${selectedBot ? `${escapeHtml(selectedBot.name)} / CHAT LIST` : "CHAT LIST"}</span>
-          <small>bot identity / local session timeline</small>
+          <span>${selectedBot ? `${escapeHtml(selectedBot.name)} 的对话` : "Bot 对话"}</span>
+          <div class="log-controls">
+            <button type="button" class="ghost compact back-console-bots">返回机器人</button>
+            <small>bot identity / local session timeline</small>
+          </div>
         </div>
         ${renderLarkChatPanel(selectedBot)}
       </div>
@@ -2060,7 +2212,7 @@ function renderBotEditor(): string {
           </label>
           <label class="check">
             <input type="checkbox" data-edit-bot-runtime="${bot.id}" value="${BROWSER_AGENT_CAPABILITY_ID}" ${botHasCapability(bot, "runtime", BROWSER_AGENT_CAPABILITY_ID) ? "checked" : ""}/>
-            <span><strong>浏览器 Agent 自动化</strong><small>允许 browser-use 根据 Skill 或客户要求自主操作浏览器；返回结果会优先发送操作过程视频，敏感动作和可见浏览器模式需 Owner 确认。</small></span>
+            <span><strong>浏览器 Agent 自动化</strong><small>允许 browser-use 根据 Skill 或客户要求自主操作浏览器；是否发送操作过程视频由 workflow 控制，敏感动作和可见浏览器模式需 Owner 确认。</small></span>
           </label>
         </div>
       </div>
@@ -2119,7 +2271,10 @@ function renderBotEditor(): string {
       </div>
       </section>
       <div class="form-actions bot-editor-actions">
-        <button type="button" class="ghost oauth-bot provider-action provider-lark" data-id="${bot.id}">用户态 OAuth</button>
+        <div class="oauth-action-group provider-action provider-lark">
+          <button type="button" class="ghost oauth-bot" data-id="${escapeHtml(bot.id)}" ${pendingAttr(`oauth:${bot.id}`)}>${actionPending(`oauth:${bot.id}`) ? "授权中" : larkUserOAuthButtonLabel(bot)}</button>
+          ${renderLarkUserOAuthStatus(bot)}
+        </div>
         <button type="button" class="danger remove-bot" data-id="${bot.id}">删除</button>
         <button type="submit" class="primary" ${pendingAttr(`save-bot:${bot.id}`)}>${actionPending(`save-bot:${bot.id}`) ? "保存中" : "保存 Bot 配置"}</button>
       </div>
@@ -2399,7 +2554,7 @@ function renderConfig(): string {
           <label><span>失败切换${helpButton("modelProviderStrategy")}</span><select name="modelProviderFailover"><option value="false" ${!c.model.strategy?.failoverOnFailure ? "selected" : ""}>关闭，失败直接报错</option><option value="true" ${c.model.strategy?.failoverOnFailure ? "selected" : ""}>开启，失败后尝试下一个 Provider</option></select></label>
           <label><span>最大并发任务数${helpButton("maxConcurrentTasks")}</span><input name="maxConcurrentTasks" type="number" min="1" max="20" value="${c.runtime.maxConcurrentTasks}" /><small>不同会话最多同时运行的 Agent 数量；同一会话仍按顺序处理。</small></label>
           <label><span>单次 Agent 最大步数${helpButton("maxAgentTurns")}</span><input name="maxAgentTurns" type="number" min="10" max="100" value="${c.runtime.maxAgentTurns ?? 60}" /><small>复杂 Skill 或飞书资料检索会消耗更多工具调用步数；默认 60。</small></label>
-          <label><span>浏览器 Agent 授权周期（分钟）${helpButton("browserAgentApprovalTtlMinutes")}</span><input name="browserAgentApprovalTtlMinutes" type="number" min="1" max="1440" value="${c.runtime.browserAgentApprovalTtlMinutes ?? 30}" /><small>Owner 通过后同类浏览器任务免审批和保活续期的周期；默认 30 分钟。</small></label>
+          <label><span>浏览器 Agent 授权周期（分钟）${helpButton("browserAgentApprovalTtlMinutes")}</span><input name="browserAgentApprovalTtlMinutes" type="number" min="1" max="1440" value="${c.runtime.browserAgentApprovalTtlMinutes ?? 30}" /><small>Owner 通过后同类浏览器任务免审批和保活续期提醒的周期；Owner 拒绝才关闭浏览器工作台。</small></label>
           <div class="panel-subsection">
             <h4>浏览器 Skill 扩展治理${helpButton("browserWorkflowGovernance")}</h4>
             <label><span>启用 Runtime-only 治理</span><select name="browserWorkflowGovernanceEnabled"><option value="true" ${browserWorkflowGovernance?.enabled !== false ? "selected" : ""}>启用</option><option value="false" ${browserWorkflowGovernance?.enabled === false ? "selected" : ""}>停用</option></select><small>命中 Skill browser-workflow 或通用后台规则时，禁用默认 Playwright MCP 并交给 Browser Agent Runtime。</small></label>
@@ -2549,12 +2704,6 @@ function bindEvents(): void {
   document.querySelectorAll<HTMLButtonElement>("[data-capability-section]").forEach((button) => {
     button.onclick = () => {
       activeCapabilitySection = button.dataset.capabilitySection as CapabilitySection;
-      render();
-    };
-  });
-  document.querySelectorAll<HTMLButtonElement>("[data-console-section]").forEach((button) => {
-    button.onclick = () => {
-      activeConsoleSection = button.dataset.consoleSection as typeof activeConsoleSection;
       render();
     };
   });
@@ -2822,11 +2971,36 @@ function bindEvents(): void {
       }
       editingBotId = nextEditingBotId;
       render();
+      void refreshLarkUserOAuthStatus(nextEditingBotId);
     };
   });
   document.querySelectorAll<HTMLElement>("[data-select-bot]").forEach((card) => {
     card.onclick = () => {
       selectedBotId = String(card.dataset.selectBot);
+      render();
+    };
+  });
+  document.querySelectorAll<HTMLButtonElement>(".bot-logs").forEach((button) => {
+    button.onclick = (event) => {
+      event.stopPropagation();
+      selectedBotId = String(button.dataset.id);
+      activeConsoleSection = "botLogs";
+      render();
+    };
+  });
+  document.querySelectorAll<HTMLButtonElement>(".bot-chats").forEach((button) => {
+    button.onclick = async (event) => {
+      event.stopPropagation();
+      const botId = String(button.dataset.id);
+      selectedBotId = botId;
+      activeConsoleSection = "botChats";
+      selectedLarkChat = selectedLarkChat?.botId === botId ? selectedLarkChat : null;
+      await refreshLarkChatListForBot(botId);
+    };
+  });
+  document.querySelectorAll<HTMLButtonElement>(".back-console-bots").forEach((button) => {
+    button.onclick = () => {
+      activeConsoleSection = "bots";
       render();
     };
   });
@@ -2971,26 +3145,7 @@ function bindEvents(): void {
   document.querySelector<HTMLButtonElement>("#refresh-lark-chat-list")?.addEventListener("click", async () => {
     const bot = snapshot.config.bots.find((item) => item.id === selectedBotId);
     if (!bot) return;
-    await withUiPending(`lark-chat-list:${bot.id}`, async () => {
-      larkChatListStatus = {
-        ...larkChatListStatus,
-        [bot.id]: { level: "info", text: "正在获取飞书对话列表..." }
-      };
-      try {
-        const result = await window.quarkfanTools.larkChatList(bot.id);
-        larkChatListStatus = {
-          ...larkChatListStatus,
-          [bot.id]: { level: "success", text: `获取 ${result.chats.length} 个对话，${new Date(result.fetchedAt).toLocaleString()}。`, result }
-        };
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        larkChatListStatus = {
-          ...larkChatListStatus,
-          [bot.id]: { level: "error", text: message }
-        };
-        window.alert(message);
-      }
-    });
+    await refreshLarkChatListForBot(bot.id);
   });
   document.querySelectorAll<HTMLButtonElement>("[data-lark-chat-id]").forEach((button) => {
     button.onclick = async () => {
@@ -3264,6 +3419,7 @@ function bindEvents(): void {
     editingBotId = bot.id;
     botEditorScrollTop = 0;
     activeBotEditorSection = "basic";
+    larkUserOAuthStatus = { ...larkUserOAuthStatus, [bot.id]: { tokenStatus: "missing", message: "未配置飞书 App ID" } };
     render();
   });
   document.querySelector<HTMLButtonElement>("#close-bot-editor")?.addEventListener("click", () => {
@@ -3317,7 +3473,13 @@ function bindEvents(): void {
     };
   });
   document.querySelectorAll<HTMLButtonElement>(".oauth-bot").forEach((button) => {
-    button.onclick = () => void window.quarkfanTools.loginLarkUser(String(button.dataset.id));
+    button.onclick = async () => {
+      const botId = String(button.dataset.id);
+      await withUiPending(`oauth:${botId}`, async () => {
+        await window.quarkfanTools.loginLarkUser(botId);
+        await refreshLarkUserOAuthStatus(botId);
+      });
+    };
   });
   document.querySelector<HTMLButtonElement>("#add-mcp-server")?.addEventListener("click", async () => {
     const next = structuredClone(snapshot.config);

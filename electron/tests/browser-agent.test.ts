@@ -3,7 +3,7 @@ import test from "node:test";
 import { mkdtemp } from "node:fs/promises";
 import path from "node:path";
 import { tmpdir } from "node:os";
-import { browserAgentApprovalCheckpoint, browserAgentApprovalContinuationTask, browserAgentApprovalOwnerSummary, browserAgentHeadlessFallbackTask, browserAgentNeedsManualAuthKeepAlive, browserAgentOwnerSummary, browserAgentRequiresOwnerApproval, browserAgentSessionKey, browserAgentUserExplicitlyAllowsVisibleBrowser, browserAgentUsesVisibleBrowser, normalizeBrowserAgentTaskRequest, runBrowserAgentTask } from "../browser-agent.js";
+import { browserAgentApprovalCheckpoint, browserAgentApprovalContinuationTask, browserAgentApprovalOwnerSummary, browserAgentHeadlessFallbackTask, browserAgentNeedsManualAuthKeepAlive, browserAgentOwnerSummary, browserAgentRequiresOwnerApproval, browserAgentResultIsEarlyManualAuthReturn, browserAgentResultLooksLikeManualAuthWait, browserAgentSessionKey, browserAgentUserExplicitlyAllowsVisibleBrowser, browserAgentUsesVisibleBrowser, normalizeBrowserAgentTaskRequest, runBrowserAgentTask } from "../browser-agent.js";
 import { buildBrowserAgentContinuationTask, isBrowserAgentContinuationConfirmation } from "../browser-agent-continuations.js";
 import { parseBrowserAgentTask } from "../browser-agent-protocol.js";
 import type { AppConfig, BotConfig } from "../types.js";
@@ -61,9 +61,12 @@ function config(): AppConfig {
 }
 
 test("parses browser agent task protocol", () => {
-  const task = parseBrowserAgentTask('BROWSER_AGENT_TASK: {"goal":"根据操作手册配置后台","browserMode":"user-chrome","artifacts":["screenshots","steps"]}');
+  const task = parseBrowserAgentTask('BROWSER_AGENT_TASK: {"goal":"根据操作手册配置后台","browserMode":"user-chrome","authenticationType":"qr-or-manual","authenticationFlow":"external-wait","artifacts":["screenshots","steps"]}');
   assert.equal(task?.goal, "根据操作手册配置后台");
   assert.equal(task?.browserMode, "user-chrome");
+  assert.equal(task?.authenticationType, "qr-or-manual");
+  assert.equal(task?.authenticationFlow, "external-wait");
+  assert.equal(task?.requiresExternalAuth, true);
   assert.equal(task?.riskPolicy, "confirm-sensitive-actions");
 });
 
@@ -134,33 +137,134 @@ test("browser agent keeps manual auth sessions alive and reuses stable keys", ()
   assert.equal(task.browserMode, "isolated");
   assert.equal(browserAgentNeedsManualAuthKeepAlive(task), true);
   assert.equal(browserAgentSessionKey(task, bot), browserAgentSessionKey(task, bot));
-  assert.match(browserAgentSessionKey(task, bot), /^bot-1-browser-tools-oc_1-ou_1-https-a.example.cn-/);
+  assert.match(browserAgentSessionKey(task, bot), /^bot-1-browser-tools-oc_1-ou_1-ad-hoc-https-a.example.cn-/);
   const chromeTask = normalizeBrowserAgentTaskRequest({ ...task, browserMode: "user-chrome" });
   const managedTask = normalizeBrowserAgentTaskRequest({ ...task, browserMode: "managed-browser" });
   assert.notEqual(browserAgentSessionKey(task, bot), browserAgentSessionKey(chromeTask, bot));
   assert.notEqual(browserAgentSessionKey(task, bot), browserAgentSessionKey(managedTask, bot));
 });
 
-test("browser agent stabilizes OMS backoffice sessions by origin", () => {
+test("browser agent does not treat username password captcha login as QR auth wait", () => {
+  const task = normalizeBrowserAgentTaskRequest({
+    goal: "使用账号 Zhang、密码 Zhang123 登录魔表，识别当前页面验证码后查询报名人数",
+    startUrl: "https://f-admin.yld365.cn/login",
+    requester: { chatId: "oc_1", senderId: "ou_1" },
+    skillId: "yld365-mobiao-assistant",
+    sessionKey: "yld365-mobiao",
+    authenticationType: "username-password-captcha",
+    authenticationFlow: "captcha-assisted",
+    riskPolicy: "read-only"
+  });
+  assert.equal(task.authenticationFlow, "captcha-assisted");
+  assert.equal(task.requiresExternalAuth, false);
+  assert.equal(task.keepAlive, false);
+  assert.equal(browserAgentNeedsManualAuthKeepAlive(task), false);
+  assert.equal(browserAgentRequiresOwnerApproval(task), false);
+  assert.equal(browserAgentResultLooksLikeManualAuthWait({
+    status: "success",
+    summary: "当前页面是登录 - 魔介魔数据，包含账号、密码和验证码输入框。",
+    steps: [],
+    screenshots: [{ type: "final", path: "/tmp/login.png", caption: "登录页截图" }],
+    artifactsDir: "/tmp/qft",
+    session: { key: "session", profileDir: "/tmp/profile", keptAlive: true },
+    diagnostics: { currentUrl: "https://f-admin.yld365.cn/login", currentTitle: "登录 - 魔介魔数据" }
+  } as any, task), false);
+});
+
+test("browser agent external auth flag separates QR systems from credential captcha systems", () => {
+  const qrTask = normalizeBrowserAgentTaskRequest({
+    goal: "打开 OMS 登录页等待企业微信扫码",
+    startUrl: "https://a.yld365.cn/login/login",
+    authenticationType: "qr-or-manual",
+    authenticationFlow: "external-wait",
+    riskPolicy: "read-only"
+  });
+  assert.equal(qrTask.authenticationFlow, "external-wait");
+  assert.equal(qrTask.keepAlive, true);
+  assert.equal(browserAgentNeedsManualAuthKeepAlive(qrTask), true);
+  assert.equal(browserAgentRequiresOwnerApproval(qrTask), true);
+  assert.equal(browserAgentResultLooksLikeManualAuthWait({
+    status: "success",
+    summary: "页面显示企业微信扫码登录二维码，等待用户扫码。",
+    steps: [],
+    screenshots: [{ type: "final", path: "/tmp/qr.png", caption: "二维码登录页" }],
+    artifactsDir: "/tmp/qft",
+    session: { key: "session", profileDir: "/tmp/profile", keptAlive: true },
+    diagnostics: { currentUrl: "https://a.yld365.cn/login/login", currentTitle: "MJ后台管理系统" }
+  } as any, qrTask), true);
+
+  const credentialTask = normalizeBrowserAgentTaskRequest({
+    goal: "登录魔表，填写账号密码和当前页面验证码",
+    startUrl: "https://f-admin.yld365.cn/login",
+    authenticationType: "username-password-captcha",
+    authenticationFlow: "captcha-assisted",
+    keepAlive: true,
+    riskPolicy: "read-only"
+  });
+  assert.equal(credentialTask.authenticationFlow, "captcha-assisted");
+  assert.equal(credentialTask.requiresExternalAuth, false);
+  assert.equal(credentialTask.keepAlive, true);
+  assert.equal(browserAgentNeedsManualAuthKeepAlive(credentialTask), false);
+  assert.equal(browserAgentRequiresOwnerApproval(credentialTask), false);
+  assert.equal(browserAgentResultLooksLikeManualAuthWait({
+    status: "success",
+    summary: "登录页包含账号、密码、验证码输入框，不需要扫码。",
+    steps: [],
+    screenshots: [{ type: "final", path: "/tmp/login.png", caption: "账号密码验证码登录页" }],
+    artifactsDir: "/tmp/qft",
+    session: { key: "session", profileDir: "/tmp/profile", keptAlive: true },
+    diagnostics: { currentUrl: "https://f-admin.yld365.cn/login", currentTitle: "登录 - 魔介魔数据" }
+  } as any, credentialTask), false);
+});
+
+test("browser agent stabilizes backoffice sessions by business workflow key instead of origin", () => {
   const first = normalizeBrowserAgentTaskRequest({
     goal: "查看 OMS 菜单，必要时扫码登录",
     startUrl: "https://a.yld365.cn/login",
-    sessionKey: "oms",
+    sessionKey: "yld365-oms",
     requester: { chatId: "oc_1", senderId: "ou_1" },
-    skillId: "browser-tools"
+    skillId: "yld365-oms-assistant"
   });
   const second = normalizeBrowserAgentTaskRequest({
     goal: "继续查看 OMS 订单",
-    startUrl: "https://a.yld365.cn/orders",
-    sessionKey: "yld365-retail-oms-random-model-key",
+    startUrl: "https://login-redirect.example.com/sso/callback",
+    sessionKey: "yld365-oms",
     requester: { chatId: "oc_1", senderId: "ou_1" },
-    skillId: "browser-tools"
+    skillId: "yld365-oms-assistant"
+  });
+  const otherBusiness = normalizeBrowserAgentTaskRequest({
+    goal: "继续查看魔表",
+    startUrl: "https://f-admin.yld365.cn/forms",
+    sessionKey: "yld365-mobiao",
+    requester: { chatId: "oc_1", senderId: "ou_1" },
+    skillId: "yld365-mobiao-assistant"
   });
   assert.equal(first.browserMode, "isolated");
   assert.equal(first.keepAlive, true);
   assert.equal(second.browserMode, "isolated");
   assert.equal(browserAgentSessionKey(first, bot), browserAgentSessionKey(second, bot));
-  assert.match(browserAgentSessionKey(first, bot), /a.yld365.cn/);
+  assert.notEqual(browserAgentSessionKey(first, bot), browserAgentSessionKey(otherBusiness, bot));
+  assert.match(browserAgentSessionKey(first, bot), /yld365-oms/);
+  assert.doesNotMatch(browserAgentSessionKey(first, bot), /a.yld365.cn/);
+});
+
+test("browser agent scopes explicit session keys by requester", () => {
+  const first = normalizeBrowserAgentTaskRequest({
+    goal: "查看普通网页",
+    startUrl: "https://plain.example.com/page",
+    sessionKey: "shared-key",
+    requester: { chatId: "oc_1", senderId: "ou_1" },
+    skillId: "browser-tools"
+  });
+  const second = normalizeBrowserAgentTaskRequest({
+    goal: "查看普通网页",
+    startUrl: "https://plain.example.com/page",
+    sessionKey: "shared-key",
+    requester: { chatId: "oc_1", senderId: "ou_2" },
+    skillId: "browser-tools"
+  });
+  assert.notEqual(browserAgentSessionKey(first, bot), browserAgentSessionKey(second, bot));
+  assert.match(browserAgentSessionKey(first, bot), /^bot-1-browser-tools-oc_1-ou_1-business-shared-key-/);
 });
 
 test("browser agent builds deterministic QR continuation tasks", () => {
@@ -203,6 +307,8 @@ test("browser agent builds deterministic QR continuation tasks", () => {
   assert.equal(continuation.sessionKey, "oms:a.yld365.cn");
   assert.equal(continuation.keepAlive, true);
   assert.equal(continuation.manualAuthContinuation, true);
+  assert.equal(continuation.requireOwnerApproval, false);
+  assert.equal(browserAgentRequiresOwnerApproval(continuation), false);
   assert.equal(continuation.riskPolicy, "confirm-sensitive-actions");
   assert.match(continuation.goal, /复用上一轮浏览器会话/);
   assert.match(continuation.goal, /16621041826/);
@@ -238,9 +344,50 @@ test("browser agent detects sensitive action approval checkpoints and builds a c
   assert.equal(continuation.approvalContinuation, true);
   assert.equal(continuation.requireOwnerApproval, false);
   assert.equal(continuation.riskPolicy, "manual-only");
-  assert.equal(continuation.startUrl, "https://a.yld365.cn/user/user_modification");
-  assert.match(continuation.goal, /只点击一次/);
+  assert.equal(continuation.startUrl, undefined);
+  assert.match(continuation.goal, /上一轮暂停页面：https:\/\/a\.yld365\.cn\/user\/user_modification/);
+  assert.match(continuation.goal, /继续完成用户原始目标/);
+  assert.match(continuation.goal, /重新搜索、重新填写并完成原始目标/);
   assert.equal(browserAgentApprovalCheckpoint({ ...result, summary: "等待Owner确认后，将点击确认。"} as any, continuation), null);
+});
+
+test("browser agent does not turn QR login waiting into sensitive action approval", () => {
+  const task = normalizeBrowserAgentTaskRequest({
+    goal: "在 OMS 中把手机号 16621041826 的账号会员级别变更为大区",
+    startUrl: "https://a.yld365.cn",
+    keepAlive: true,
+    requester: { chatId: "oc_1", senderId: "ou_1" }
+  });
+  const result = {
+    status: "success",
+    summary: [
+      "当前页面显示的是赢丽多OMS后台管理系统的企业微信扫码登录页面。",
+      "页面上有一个二维码，需要使用企业微信扫描此二维码进行登录。",
+      "登录成功后将继续执行会员调整。",
+      "涉及会员等级变更的敏感操作，在最终确认保存前会暂停并截图，等待Owner确认后再执行。"
+    ].join("\n"),
+    steps: [],
+    screenshots: [{ type: "final" as const, path: "/tmp/qr.png", caption: "二维码登录页面" }],
+    artifactsDir: "/tmp/qft",
+    session: { key: "session", profileDir: "/tmp/profile", keptAlive: true },
+    diagnostics: { currentUrl: "https://a.yld365.cn/login/login", currentTitle: "MJ后台管理系统" }
+  } as any;
+  assert.equal(browserAgentApprovalCheckpoint(result, task), null);
+});
+
+test("browser agent recognizes early manual auth result as releasable runner output", () => {
+  assert.equal(browserAgentResultIsEarlyManualAuthReturn({
+    status: "success",
+    diagnostics: { earlyManualAuthReturn: true }
+  }), true);
+  assert.equal(browserAgentResultIsEarlyManualAuthReturn({
+    status: "success",
+    diagnostics: { earlyManualAuthReturn: false }
+  }), false);
+  assert.equal(browserAgentResultIsEarlyManualAuthReturn({
+    status: "failed",
+    diagnostics: { earlyManualAuthReturn: true }
+  }), false);
 });
 
 test("visible browser requires explicit user wording", () => {

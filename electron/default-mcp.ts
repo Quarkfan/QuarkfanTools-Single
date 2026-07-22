@@ -29,6 +29,12 @@ export const DEFAULT_PLAYWRIGHT_ALLOWED_TOOLS = [
 export interface BrowserWorkflowRuntimePolicy {
   skillName: string;
   title?: string;
+  sessionKey?: string;
+  startUrl?: string;
+  postLoginUrl?: string;
+  authenticationType?: string;
+  authenticationFlow?: string;
+  requiresExternalAuth?: boolean;
   runtimeOnly: boolean;
   triggers: string[];
   excludeTriggers: string[];
@@ -78,7 +84,7 @@ export function defaultBrowserWorkflowGovernance(): BrowserWorkflowGovernanceCon
       "打开", "访问", "登录", "扫码", "二维码", "认证", "查询", "查看", "操作", "点击", "填写",
       "截图", "调整", "修改", "变更", "提交", "保存", "删除", "导出", "执行"
     ],
-    manualAuthTriggers: ["扫码", "二维码", "企业微信登录", "微信登录", "登录", "授权", "OAuth", "SSO"],
+    manualAuthTriggers: ["扫码", "二维码", "企业微信登录", "微信登录", "OAuth", "SSO"],
     sensitiveActionTriggers: [
       "会员调整", "修改会员等级", "变更级别", "账号角色", "权限", "价格", "库存", "订单状态",
       "提交", "保存", "确认", "删除", "启用", "禁用", "导出"

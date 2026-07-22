@@ -2,6 +2,17 @@ export type ImProviderId = "lark" | "wecom" | "dingtalk";
 export type ImIdentity = "user" | "bot";
 export type LarkIdentity = ImIdentity;
 
+export type LarkUserOAuthTokenStatus = "missing" | "valid" | "expired" | "unknown";
+
+export interface LarkUserOAuthStatus {
+  tokenStatus: LarkUserOAuthTokenStatus;
+  userName?: string;
+  userOpenId?: string;
+  expiresAt?: string;
+  scopes?: string[];
+  message?: string;
+}
+
 export interface PlatformConnectorConfig {
   enabled: boolean;
   cliPath?: string;
@@ -367,14 +378,19 @@ export interface ModelProviderConfig {
 export type ModelProviderCompatibilityMode = "anthropic" | "openai";
 
 export type BrowserAgentMode = "isolated" | "managed-browser" | "user-chrome";
+export type BrowserAgentAuthenticationFlow = "none" | "external-wait" | "credential-login" | "captcha-assisted" | "otp-assisted" | "manual-input" | "custom";
 
 export interface BrowserAgentTaskRequest {
   goal: string;
   startUrl?: string;
   browserMode?: BrowserAgentMode;
   sessionKey?: string;
+  authenticationType?: string;
+  authenticationFlow?: BrowserAgentAuthenticationFlow;
+  requiresExternalAuth?: boolean;
   persistSession?: boolean;
   keepAlive?: boolean;
+  sendSummaryVideo?: boolean;
   manualAuthContinuation?: boolean;
   approvalContinuation?: boolean;
   locale?: string;

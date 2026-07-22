@@ -33,12 +33,17 @@
     "mcp__playwright__browser_*"
   ],
   "confirmationMode": "runtime-owner-approval",
-  "sessionKey": "oms:a.yld365.cn",
+  "sessionKey": "yld365-oms",
+  "sessionIdentity": {
+    "type": "business-workbench",
+    "description": "会话身份使用赢丽多 OMS 业务工作台标识，不使用当前域名或跳转后的 URL。URL 只作为入口、登录后页面和恢复线索。"
+  },
   "persistSession": true,
   "keepAliveForAuth": true,
   "locale": "zh-CN",
   "authentication": {
     "type": "qr-or-manual",
+    "flow": "external-wait",
     "signals": [
       "二维码",
       "扫码",

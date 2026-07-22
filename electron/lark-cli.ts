@@ -6,7 +6,7 @@ import { accessSync, constants } from "node:fs";
 import { access, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { botLarkHomeRoot, projectRoot, stateRoot } from "./paths.js";
-import type { BotConfig, LarkBotIdentity, LarkChatListItem, LarkChatListResult, LarkMessage, LarkMessageResource } from "./types.js";
+import type { BotConfig, LarkBotIdentity, LarkChatListItem, LarkChatListResult, LarkMessage, LarkMessageResource, LarkUserOAuthStatus, LarkUserOAuthTokenStatus } from "./types.js";
 import { normalizeLarkEvent } from "./lark-event.js";
 import { filterLarkEventStderr, isLarkEventSubscribeCommand, larkEventSubscribeArgs, larkUserLoginArgs } from "./lark-commands.js";
 import { cacheDownloadedLarkFile, cacheDownloadedMessageResource, materializeCachedLarkFile, materializeCachedMessageResource, type LarkFileCacheRequest } from "./file-cache.js";
@@ -379,6 +379,24 @@ export async function replyImageToMessage(bot: BotConfig, messageId: string, ima
     "--format",
     "json"
   ], cwd);
+}
+
+export async function replyCardToMessage(bot: BotConfig, messageId: string, card: unknown): Promise<void> {
+  await prepareLarkConfig(bot);
+  await runLarkCapture(bot, [
+    "im",
+    "+messages-reply",
+    "--message-id",
+    messageId,
+    "--msg-type",
+    "interactive",
+    "--content",
+    JSON.stringify(card),
+    "--as",
+    bot.replyIdentity,
+    "--format",
+    "json"
+  ]);
 }
 
 export async function sendCardToUser(bot: BotConfig, userOpenId: string, card: unknown, idempotencyKey: string): Promise<void> {
@@ -896,6 +914,72 @@ function findString(value: unknown, predicate: (key: string, value: string) => b
     if (nested) return nested;
   }
   return "";
+}
+
+function findStringArray(value: unknown, predicate: (key: string, value: string[]) => boolean): string[] {
+  if (!value || typeof value !== "object") return [];
+  for (const [key, child] of Object.entries(value)) {
+    if (Array.isArray(child) && child.every((item) => typeof item === "string") && predicate(key, child)) return child;
+    const nested = findStringArray(child, predicate);
+    if (nested.length) return nested;
+  }
+  return [];
+}
+
+function parseJsonObject(value: string): Record<string, unknown> | null {
+  try {
+    const parsed = JSON.parse(value) as unknown;
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as Record<string, unknown> : null;
+  } catch {
+    return null;
+  }
+}
+
+function normalizeOAuthTokenStatus(value: string): LarkUserOAuthTokenStatus {
+  const normalized = value.trim().toLowerCase();
+  if (!normalized || normalized === "missing" || normalized === "none" || normalized === "not_found" || normalized === "not-found") return "missing";
+  if (normalized === "valid" || normalized === "ok" || normalized === "active") return "valid";
+  if (normalized === "expired" || normalized === "expire") return "expired";
+  return "unknown";
+}
+
+export function parseLarkUserOAuthStatus(raw: string): LarkUserOAuthStatus {
+  const parsed = parseJsonObject(raw);
+  if (!parsed) return { tokenStatus: raw.trim() ? "unknown" : "missing", message: raw.trim() || undefined };
+  const ok = parsed.ok;
+  const tokenStatusText = findString(parsed, (key) => /^(tokenStatus|token_status|token.?status)$/i.test(key));
+  const tokenStatus = normalizeOAuthTokenStatus(tokenStatusText);
+  const message = findString(parsed, (key) => /^(message|msg|hint)$/i.test(key));
+  if (ok === false && tokenStatus === "missing") {
+    return { tokenStatus: "missing", message: message || "用户态 OAuth 未授权或本地授权状态不可用" };
+  }
+  return {
+    tokenStatus: tokenStatus === "missing" && ok === false ? "missing" : tokenStatus,
+    userName: findString(parsed, (key) => /^(userName|user_name|user.?name)$/i.test(key)) || undefined,
+    userOpenId: findString(parsed, (key) => /^(userOpenId|user_open_id|open_id|openId)$/i.test(key)) || undefined,
+    expiresAt: findString(parsed, (key) => /^(expiresAt|expires_at|expireAt|expire_at|tokenExpireAt|token_expire_at)$/i.test(key)) || undefined,
+    scopes: findStringArray(parsed, (key) => /^(scopes|scope|grantedScopes|granted_scopes)$/i.test(key)),
+    message: message || undefined
+  };
+}
+
+export async function larkUserAuthStatus(bot: BotConfig): Promise<LarkUserOAuthStatus> {
+  if (!bot.appId) return { tokenStatus: "missing", message: "未配置飞书 App ID" };
+  try {
+    const output = await runLarkCapture(bot, ["auth", "status", "--json"]);
+    return parseLarkUserOAuthStatus(output);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    const parsed = parseLarkUserOAuthStatus(message);
+    return {
+      tokenStatus: parsed.tokenStatus === "valid" ? "unknown" : parsed.tokenStatus,
+      userName: parsed.userName,
+      userOpenId: parsed.userOpenId,
+      expiresAt: parsed.expiresAt,
+      scopes: parsed.scopes,
+      message: parsed.message || message
+    };
+  }
 }
 
 export async function loginLarkUser(bot: BotConfig): Promise<string> {

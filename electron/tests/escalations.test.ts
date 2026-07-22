@@ -132,8 +132,9 @@ test("browser agent result hides local artifact paths from user replies", () => 
       browserMode: "managed-browser"
     }
   }, { summaryVideoSent: true, loginScreenshotSent: true });
-  assert.match(text, /操作过程视频已发送/);
-  assert.match(text, /扫码\/登录截图已作为图片消息发送/);
+  assert.match(text, /扫码\/登录截图已发送/);
+  assert.match(text, /扫码\/登录完成后继续/);
+  assert.doesNotMatch(text, /操作过程视频已发送/);
   assert.doesNotMatch(text, /产物目录|截图产物|\/Users\/dean|browser-agent-summary\.mp4|final\.png/);
 });
 
@@ -150,8 +151,8 @@ test("browser agent result hides delivery-layer noise from browser summaries", (
     screenshots: [{ type: "final", path: "/Users/dean/state/final.png", caption: "最终截图" }],
     artifactsDir: "/Users/dean/state/.browser-agent/run"
   }, { loginScreenshotSent: true });
-  assert.match(text, /已成功打开登录页面/);
-  assert.match(text, /扫码\/登录截图已作为图片消息发送/);
+  assert.match(text, /扫码\/登录截图已发送/);
+  assert.doesNotMatch(text, /已成功打开登录页面/);
   assert.doesNotMatch(text, /飞书登录凭据|提供飞书账号|手动将.*发送给用户|无法通过飞书发送/);
 });
 
@@ -172,6 +173,24 @@ test("browser agent result keeps video failures path-free", () => {
   assert.doesNotMatch(text, /产物目录|截图产物|\/Users\/dean|browser-agent-summary\.mp4|final\.png/);
 });
 
+test("browser agent result can suppress summary video wording", () => {
+  const text = formatBrowserAgentResult({
+    status: "success",
+    summary: "已完成查询。",
+    steps: [],
+    screenshots: [{ type: "final", path: "/Users/dean/state/final.png", caption: "最终截图" }],
+    summaryVideo: {
+      path: "/Users/dean/state/browser-agent-summary.mp4",
+      coverPath: "/Users/dean/state/browser-agent-summary-cover.jpg",
+      caption: "过程视频"
+    },
+    artifactsDir: "/Users/dean/state/.browser-agent/run"
+  }, { summaryVideoSuppressed: true });
+  assert.match(text, /已完成查询/);
+  assert.match(text, /已记录 1 个过程画面/);
+  assert.doesNotMatch(text, /操作过程视频已发送|视频生成失败|自动发送失败|browser-agent-summary\.mp4|\/Users\/dean/);
+});
+
 test("grants owner approval for similar browser agent operations in the same conversation", async () => {
   const approvalBot = { ...bot, id: `approval-cache-${process.pid}` };
   await rm(botStateRoot(approvalBot), { recursive: true, force: true });
@@ -181,20 +200,19 @@ test("grants owner approval for similar browser agent operations in the same con
       goal: "继续处理客户系统",
       startUrl: "https://a.yld365.cn/home",
       browserMode: "isolated" as const,
-      sessionKey: "yld365",
+      sessionKey: "yld365-oms",
       riskPolicy: "confirm-sensitive-actions" as const
     };
     const scope = browserAgentApprovalScope(approvalBot, baseMessage, task);
     const otherSenderScope = browserAgentApprovalScope(approvalBot, { ...baseMessage, senderId: "ou_other" }, task);
-    const otherSiteScope = browserAgentApprovalScope(approvalBot, baseMessage, { ...task, sessionKey: "other", startUrl: "https://example.com" });
+    const otherBusinessScope = browserAgentApprovalScope(approvalBot, baseMessage, { ...task, sessionKey: "yld365-mobiao", startUrl: "https://f-admin.yld365.cn/forms" });
     const sameOmsScope = browserAgentApprovalScope(approvalBot, baseMessage, {
       ...task,
       browserMode: "managed-browser",
-      sessionKey: "model-generated-random-oms-key",
-      startUrl: "https://a.yld365.cn/orders"
+      startUrl: "https://login-redirect.example.com/sso/callback"
     });
     assert.notEqual(scope, otherSenderScope);
-    assert.notEqual(scope, otherSiteScope);
+    assert.notEqual(scope, otherBusinessScope);
     assert.equal(browserAgentApprovalScope(approvalBot, baseMessage, { ...task, browserMode: "managed-browser" }), sameOmsScope);
 
     const request: PendingEscalation = {
@@ -214,7 +232,7 @@ test("grants owner approval for similar browser agent operations in the same con
     await grantOwnerApproval(approvalBot, request, scope, 30 * 60 * 1000, new Date("2026-07-17T02:00:00Z"));
     assert.ok(await getValidOwnerApprovalGrant(approvalBot, scope, new Date("2026-07-17T02:29:00Z")));
     assert.equal(await getValidOwnerApprovalGrant(approvalBot, otherSenderScope, new Date("2026-07-17T02:29:00Z")), null);
-    assert.equal(await getValidOwnerApprovalGrant(approvalBot, otherSiteScope, new Date("2026-07-17T02:29:00Z")), null);
+    assert.equal(await getValidOwnerApprovalGrant(approvalBot, otherBusinessScope, new Date("2026-07-17T02:29:00Z")), null);
     assert.equal(await getValidOwnerApprovalGrant(approvalBot, scope, new Date("2026-07-17T02:31:00Z")), null);
   } finally {
     await rm(botStateRoot(approvalBot), { recursive: true, force: true });

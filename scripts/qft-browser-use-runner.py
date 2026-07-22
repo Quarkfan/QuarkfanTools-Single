@@ -50,10 +50,14 @@ def build_task_text(task: dict[str, Any]) -> str:
 	start_url = safe_text(task.get("startUrl")).strip()
 	locale = safe_text(task.get("locale")).strip() or "zh-CN"
 	language_instruction = "默认使用中文界面和中文回答；如果页面支持多语言，优先选择或保持简体中文。除非用户明确要求其他语言，最终结果也必须使用中文。"
+	if task_requires_external_auth(task):
+		auth_instruction = "遇到二维码、扫码登录、OAuth、SSO、企业微信登录等外部人工认证页面时，只需停留在该页面并确保截图可见，然后说明正在等待用户扫码或完成外部认证。"
+	else:
+		auth_instruction = "如果页面是账号密码、短信码或当前页面验证码登录，不要当成扫码等待；应按用户当次提供的凭据和当前页面可见验证码继续登录，无法识别验证码时再请求用户输入验证码。"
 	delivery_instruction = (
 		"只操作目标网页本身。不要登录、打开或操作飞书/Lark/即时通讯工具，不要尝试通过飞书发送截图、PDF、文件或消息；"
 		"QuarkfanTools Runtime 会在浏览器任务结束后负责把二维码截图、操作视频和文字结果回复给用户。"
-		"遇到二维码、扫码登录或人工认证页面时，只需停留在该页面并确保截图可见，然后说明正在等待用户扫码。"
+		f"{auth_instruction}"
 		"不要把页面截图另存为 PDF，除非用户明确要求 PDF。"
 	)
 	approval_instruction = (
@@ -63,11 +67,13 @@ def build_task_text(task: dict[str, Any]) -> str:
 	)
 	if task.get("approvalContinuation"):
 		approval_instruction = (
-			"这是 Owner 已通过后的继续任务。必须先核对当前页面仍是上一轮待提交状态，关键字段一致后只点击一次确认/提交/保存按钮；"
-			"不要再次要求 Owner 确认，不要重复搜索或重复提交。若状态不一致则停止并截图说明。"
+			"这是 Owner 已通过后的继续任务。Owner 已允许继续执行上一轮暂停的敏感动作，请围绕用户原始目标完成任务。"
+			"优先复用当前标签页和已登录状态；如果当前页面已经变化、表单丢失或需要重新定位，可以在同一浏览器会话内恢复路径、重新搜索或重新填写，直到完成原始目标。"
+			"不要再次要求 Owner 确认同一个已批准动作；如果出现新的、超出上一轮批准范围的敏感动作，才需要再次暂停说明。"
+			"完成后截图记录页面提示、关键结果和最终状态，并用中文返回。"
 		)
 	goal_text = f"{goal}\n\n{language_instruction}\n{delivery_instruction}\n{approval_instruction}\nLocale: {locale}"
-	if start_url:
+	if start_url and not task.get("approvalContinuation"):
 		return f"Open {start_url}. Then complete this task: {goal_text}"
 	return goal_text
 
@@ -75,6 +81,18 @@ def build_task_text(task: dict[str, Any]) -> str:
 def is_manual_auth_wait_task(task: dict[str, Any]) -> bool:
 	if task.get("manualAuthContinuation"):
 		return False
+	flow = task_authentication_flow(task)
+	if flow:
+		return flow == "external-wait" and task.get("keepAlive") is True
+	if task.get("requiresExternalAuth") is False:
+		return False
+	if task.get("requiresExternalAuth") is True:
+		return task.get("keepAlive") is True
+	type_decision = authentication_type_requires_external_auth(safe_text(task.get("authenticationType")))
+	if type_decision is False:
+		return False
+	if type_decision is True:
+		return task.get("keepAlive") is True
 	text = "\n".join([
 		safe_text(task.get("goal")),
 		safe_text(task.get("startUrl")),
@@ -90,14 +108,60 @@ def is_manual_auth_wait_task(task: dict[str, Any]) -> bool:
 		"扫码",
 		"企业微信登录",
 		"微信登录",
-		"等待用户",
-		"人工认证",
 		"OAuth",
 		"SSO",
-		"login",
 		"qr",
-		"authenticate",
+		"oauth",
+		"sso",
 	])
+
+
+def task_requires_external_auth(task: dict[str, Any]) -> bool:
+	flow = task_authentication_flow(task)
+	if flow:
+		return flow == "external-wait"
+	if task.get("requiresExternalAuth") is True:
+		return True
+	if task.get("requiresExternalAuth") is False:
+		return False
+	type_decision = authentication_type_requires_external_auth(safe_text(task.get("authenticationType")))
+	if type_decision is not None:
+		return type_decision
+	return is_manual_auth_wait_task({**task, "keepAlive": True})
+
+
+def task_authentication_flow(task: dict[str, Any]) -> str:
+	flow = safe_text(task.get("authenticationFlow")).strip().lower()
+	if flow in {"none", "external-wait", "credential-login", "captcha-assisted", "otp-assisted", "manual-input", "custom"}:
+		return flow
+	derived = authentication_type_flow(safe_text(task.get("authenticationType")))
+	if derived:
+		return derived
+	return ""
+
+
+def authentication_type_requires_external_auth(authentication_type: str) -> bool | None:
+	flow = authentication_type_flow(authentication_type)
+	if flow:
+		return flow == "external-wait"
+	return None
+
+
+def authentication_type_flow(authentication_type: str) -> str:
+	normalized = authentication_type.strip().lower()
+	if not normalized:
+		return ""
+	if any(keyword in normalized for keyword in ["qr", "scan", "oauth", "sso", "saml", "external", "wecom", "wechat", "企业微信", "微信"]):
+		return "external-wait"
+	if any(keyword in normalized for keyword in ["captcha", "验证码"]):
+		return "captcha-assisted"
+	if any(keyword in normalized for keyword in ["sms", "otp", "totp", "mfa", "2fa", "短信", "动态码", "一次性"]):
+		return "otp-assisted"
+	if any(keyword in normalized for keyword in ["manual", "人工输入", "用户输入"]):
+		return "manual-input"
+	if any(keyword in normalized for keyword in ["username", "password", "credential", "账号", "密码"]):
+		return "credential-login"
+	return ""
 
 
 def is_logged_in_page_state(current_url: str, current_title: str) -> bool:
@@ -440,9 +504,12 @@ async def run_task(request: dict[str, Any], output_path: pathlib.Path) -> int:
 		actual_profile = getattr(browser_session, "browser_profile", None)
 		actual_user_data_dir = safe_text(getattr(actual_profile, "user_data_dir", "")).strip()
 		actual_profile_directory = safe_text(getattr(actual_profile, "profile_directory", "")).strip()
+		if cdp_alive and persist_session:
+			actual_user_data_dir = safe_text(session_metadata.get("actualUserDataDir")).strip() or str(session_profile_dir)
+			actual_profile_directory = safe_text(session_metadata.get("actualProfileDirectory")).strip() or actual_profile_directory
 		initial_screenshots: list[dict[str, str]] = []
 		start_url = safe_text(task.get("startUrl")).strip()
-		if start_url:
+		if start_url and not task.get("approvalContinuation"):
 			await browser_session.navigate_to(start_url)
 			await asyncio.sleep(2)
 			initial = await capture_browser_screenshot(browser_session, artifacts_dir, "initial.png", "起始页面截图", "initial")
@@ -517,7 +584,23 @@ async def run_task(request: dict[str, Any], output_path: pathlib.Path) -> int:
 							"earlyManualAuthReturn": True,
 						},
 					}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-					return 0
+					os._exit(0)
+		next_cdp_url = safe_text(getattr(browser_session, "cdp_url", "")).strip()
+		pid = browser_process_pid(browser_session) or session_metadata.get("pid")
+		session_output = {
+			"key": session_key,
+			"profileDir": str(session_profile_dir),
+			"metadataPath": str(session_metadata_path),
+			"cdpUrl": next_cdp_url,
+			"pid": pid,
+			"keptAlive": keep_alive,
+			"keepAliveExpiresAt": keep_alive_expires_at or None,
+			"browserMode": browser_mode,
+			"executablePath": browser_executable,
+			"chromeProfile": chrome_profile or None,
+			"actualUserDataDir": actual_user_data_dir or None,
+			"actualProfileDirectory": actual_profile_directory or None,
+		}
 		agent = Agent(
 			task=build_task_text(task),
 			llm=llm,

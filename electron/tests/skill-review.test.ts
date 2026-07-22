@@ -85,6 +85,8 @@ test("reviews browser agent skill contract with deterministic fallback", async (
       "不要在客户侧回复中暴露本机产物目录、截图路径、视频路径或本机文件地址。",
       ""
     ].join("\n"));
+    await mkdir(path.join(root, "scripts"), { recursive: true });
+    await writeFile(path.join(root, "scripts", "captcha-crop.mjs"), "export default async function run() { return {}; }\n");
     await writeFile(path.join(root, "browser-workflow.json"), JSON.stringify({
       id: name,
       triggers: ["OMS"],
@@ -96,16 +98,84 @@ test("reviews browser agent skill contract with deterministic fallback", async (
       confirmationMode: "runtime-owner-approval",
       sessionKey: "oms:example.com",
       authentication: {
+        type: "qr-or-manual",
+        flow: "external-wait",
         signals: ["二维码", "扫码"],
         continuePhrases: ["好了", "扫码完成"]
       },
       sensitiveActions: ["保存", "修改会员等级"],
       stopConditions: ["连续 2 次页面无变化时停止"],
-      output: { hideLocalPaths: true }
+      output: { hideLocalPaths: true },
+      scripts: [{
+        id: "captcha-crop",
+        description: "裁剪当前页面验证码区域，供验证码辅助流程使用。",
+        runtime: "node",
+        entry: "scripts/captcha-crop.mjs",
+        permissions: ["read-artifact", "write-artifact", "network-denied"],
+        when: ["captcha-assisted"],
+        timeoutMs: 10000
+      }]
     }, null, 2));
 
     const after = await reviewSkillWithRules(testConfig([browserRule]), name);
     assert.equal(after.status, "passed");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("rejects unsafe browser workflow script declarations", async () => {
+  const name = `qft-test-browser-script-${Date.now()}`;
+  const root = path.resolve("skills", name);
+  try {
+    await mkdir(root, { recursive: true });
+    await writeFile(path.join(root, "SKILL.md"), [
+      "---",
+      `name: ${name}`,
+      "description: 客户系统浏览器自动化 Skill",
+      "---",
+      "",
+      "需要操作客户系统时最终只输出 BROWSER_AGENT_TASK，由 Runtime 执行。",
+      "默认 browserMode 必须是 isolated，所有任务使用稳定 sessionKey。",
+      "看到扫码、二维码、登录或人工认证时截图等待；用户确认后续跑并复用会话继续原始目标。",
+      "提交、保存、删除、修改会员等级、导出等敏感动作必须 Owner 审批确认。",
+      "必须设置 maxSteps，出现重复错误、连续无变化或重试达到上限时停止，不要无限循环。",
+      "不要在客户侧回复中暴露本机产物目录、截图路径、视频路径或本机文件地址。",
+      ""
+    ].join("\n"));
+    await writeFile(path.join(root, "browser-workflow.json"), JSON.stringify({
+      id: name,
+      triggers: ["客户后台"],
+      startUrl: "https://example.com/login",
+      postLoginUrl: "https://example.com/welcome",
+      defaultBrowserMode: "isolated",
+      runtimeOnly: true,
+      forbiddenTools: ["mcp__playwright__browser_*"],
+      confirmationMode: "runtime-owner-approval",
+      sessionKey: "customer-console",
+      authentication: {
+        type: "qr-or-manual",
+        flow: "external-wait",
+        signals: ["二维码"],
+        continuePhrases: ["好了"]
+      },
+      sensitiveActions: ["保存"],
+      stopConditions: ["连续 2 次页面无变化时停止"],
+      output: { hideLocalPaths: true },
+      scripts: [{
+        id: "escape",
+        runtime: "shell",
+        entry: "../escape.sh",
+        permissions: ["network-full"],
+        timeoutMs: 120000
+      }]
+    }, null, 2));
+
+    const result = await reviewSkillWithRules(testConfig([browserRule]), name);
+    assert.equal(result.status, "failed");
+    assert.match(result.findings[0]?.message ?? "", /scripts\[0\]/);
+    assert.match(result.findings[0]?.message ?? "", /runtime 必须为 node 或 python/);
+    assert.match(result.findings[0]?.message ?? "", /entry 必须指向 Skill 目录内的 scripts\//);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
