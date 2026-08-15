@@ -102,6 +102,14 @@ export function workspaceRoot(): string {
   return isPackaged() ? path.join(appPath("userData"), "workspace") : projectRoot();
 }
 
+export function builderWorkspaceRoot(): string {
+  return path.join(workspaceRoot(), "builder");
+}
+
+export function assistantWorkspaceRoot(): string {
+  return path.join(workspaceRoot(), "assistant");
+}
+
 export function botLarkHomeRoot(botId: string): string {
   return path.join(botStateRoot(botId), "lark-home");
 }

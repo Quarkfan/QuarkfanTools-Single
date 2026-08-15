@@ -8,6 +8,7 @@ QuarkfanTools 是 Electron 桌面应用。主进程负责配置、远端授权�
 flowchart LR
     UI["Electron GUI"] -->|IPC| Main["Electron Main"]
     Main --> Runtime["Runtime Orchestrator"]
+    Main --> Builder["Capability Builder"]
     Runtime --> IM["IM Providers"]
     Runtime --> Connectors["Platform Connectors"]
     Runtime --> Skills["Skill Resolver"]
@@ -78,6 +79,8 @@ Runtime 只依赖 `electron/im-providers.ts` 的统一接口：事件流、回�
 
 飞书事件 WebSocket 连接地址由 `lark-cli` 依赖的 `github.com/larksuite/oapi-sdk-go/v3/ws` 向飞书服务端获取，SDK 再按服务端返回的 endpoint URL 建连。官方 `lark-cli event +subscribe --force` 帮助提示多个订阅会被服务端随机拆分事件，现场也确认一个 Bot 的连接可能收到另一个 Bot 被 @ 的消息；但 `v1.6.16` 的单共享入口在部分 Intel 客户环境下只覆盖入口 Bot 所属飞书应用。因此飞书 Provider 为每个运行中的 Bot 使用独立 HOME/profile 维护自己的 `LarkEventStream`，收到 NDJSON 事件后仍统一按 mention 目标路由到唯一目标 Bot；回复、表情、附件下载和 Agent 内 lark-cli 调用使用目标 Bot 的独立 named profile。企业微信事件桥和后续钉钉 Provider 保持各自 Provider 边界。
 
+飞书消息路由到唯一 Bot 后，Runtime 会在 Agent 前执行 `fastWorkflows` 的确定性匹配。规则按 Bot 绑定、命令/关键词、范围和优先级过滤；显式 `/命令` 优先，最高优先级并列时直接返回冲突提示。`reply` 只渲染白名单模板变量并回复，不创建 Agent 调用；`command` 复用现有 `executeCommand`，仍经过能力授权与命令治理。该层不处理 OCR、身份识别或数据写入，敏感业务应进入受控自定义应用或专用 Kit。
+
 日志 URL 中的 `aid`、`service_id` 等 query 参数属于飞书事件网关连接层，不等同于开放平台 `cli_...` App ID，也不参与 QuarkfanTools 的 Bot 路由。QuarkfanTools 的飞书身份治理使用配置时的 App ID/profile 隔离、启动时通过 bot info 取得的 Bot `open_id` 和应用名，以及事件 mention 中的展示名、应用 ID 和 open_id 等目标值；其中 mention open_id 只能做正向匹配，不能用来否定同名或同应用名命中的 Bot。
 
 ## 3. 隔离模型
@@ -133,9 +136,15 @@ Skill 规则校验由 `electron/skill-review.ts` 承担。配置中的 `runtime.
 
 2.2.13 起默认规则还包含“浏览器自动化 Skill 结构规范”。确定性兜底会识别包含 `BROWSER_AGENT_TASK`、browser-use、OMS、后台、客户系统、政务查询、扫码登录等特征的 Skill，并检查 `browser-workflow.json`、默认 `isolated`、稳定 `sessionKey`、结构化 `authentication.type` / `authentication.flow`、敏感动作 Owner 确认、最大步骤/重试/终止条件和客户侧路径脱敏说明。`authentication.flow` 支持 `external-wait`、`credential-login`、`captcha-assisted`、`otp-assisted`、`manual-input`、`none` 和 `custom`；只有 `external-wait` 会进入扫码/OAuth/SSO 等外部认证等待续跑。账号密码、短信码、当前页面验证码登录由 `persistSession:true` 复用登录态，不进入扫码续跑。`runtimeOnly`、`forbiddenTools` 和 `confirmationMode` 按 `runtime.browserWorkflowGovernance` 中的默认值校验。该规则用于阻止具体客户系统流程继续进入 Runtime；内置 OMS Skill 已迁移为 `SKILL.md` + `browser-workflow.json` + `knowledge/` + `references/` 结构。
 
+能力工厂 Beta 由 `electron/builder.ts` 和渲染层“能力工厂”页组成。主进程在 `workspace/builder/` 下维护 `chats/` 与 `drafts/`，对话消息和草稿均为 JSON 文件；Browser Workflow Kit 草稿还会在自己的草稿目录内生成 `SKILL.md`、`browser-workflow.json`、`knowledge/tasks.md` 和 `references/auth-exploration.md`。Builder 对话默认调用 Claude Agent SDK 内核并注入 Builder 职责系统提示词，用于解释草稿、追问缺失信息和提示风险；草稿生成、发布、应用和认证探索仍全部由主进程受控代码执行。草稿分为普通 Skill、Browser Skill 和配置变更三类。修改已有能力时，外部导入、本地生成、Git 市场和内置来源均可作为目标，但主进程按目标层级拆开处理：`revise-skill` 只改 `SKILL.md`、`knowledge/`、`references/` 与受控 `scripts/`，不会改 `browser-workflow.json`；`revise-browser` 要求目标存在 `browser-workflow.json`，只改 Browser Workflow Kit 契约和修订记录，用于认证 flow、触发词、排除触发词、敏感动作、浏览器模式和认证探索。Git 市场或内置 Skill 发布后会写入本地 `workspace/skills/<skill-id>/` 形成覆盖版本，不改写原始来源；外部导入和本地生成 Skill 也通过受管本地目录发布修订。发布 Skill 草稿时，主进程把草稿文件写入受管 `workspace/skills/<skill-id>/`，然后重新发现能力；配置草稿应用时，主进程停止 Runtime、生成新的 `AppConfig`、保存配置并重新初始化 Runtime。草稿创建不自动授权给任何 Bot。
+
+Browser Workflow Kit Builder 把用户给出的入口 URL、认证 flow、任务目标、触发边界和敏感动作转换为 Browser Workflow Kit 文件。认证探索 Loop 作用于 Browser Workflow Kit 草稿：默认先规划或执行 `isolated`，用户在能力工厂内显式允许时再交叉尝试 `managed-browser`。真实执行时仍调用 Browser Agent Runtime 的 `runBrowserAgentTask`，因此复用已有 Owner 审批、会话、截图、视频、模式治理和路径脱敏边界；只规划时不启动浏览器，也不把无头可用性写成成功或失败。探索报告会写回 `references/auth-exploration.md`，并把 `browserModeAssessment` 写入草稿的 `browser-workflow.json`。
+
+系统问答助手 Beta 由 `electron/assistant.ts`、`assistant:*` IPC 和渲染层全局浮窗组成，和能力工厂完全分开。主进程在 `workspace/assistant/` 下维护 `chats/` 与 `drafts/`，用于配置问答、排障建议、受控导航动作和独立配置草稿；Skill、Browser Workflow Kit 与认证探索仍只属于 `workspace/builder/`。助手默认调用 Claude Agent SDK 内核并注入系统问答职责提示词；内核只负责分析和回答，写配置、应用草稿和页面跳转仍由白名单 IPC 完成。系统问答助手返回的导航动作是白名单结构，只能切换到应用内已有页面、页内分区或打开指定 Bot 编辑弹窗，不能打开任意路径或执行任意命令。配置草稿应用时同样由主进程停止 Runtime、按白名单变更生成新的 `AppConfig`、保存配置并重新初始化 Runtime。
+
 机器人可配置 Owner open_id。Agent 仅通过结构化 `OWNER_ESCALATION` 结果发起人工升级；Runtime 将请求持久化并私聊 Owner 发送卡片。只有配置的 Owner 本人发出的 `/owner` 处理指令会被接受，处理结果回复到原消息。
 
-能力执行链也会强制 Owner 审批策略：当 Bot capability policy 设置 `requireOwnerApproval=true`，或自定义应用 `app.json` 声明 `permissions.requiresOwnerApproval=true` 时，命令调用会先创建 Owner 审批请求并私聊 Owner，不会启动目标能力。定时任务没有原始用户交互上下文，命中审批策略时会直接失败、把原因写入运行历史，并向任务投递 chat 发送失败告警。Owner 的处理结果只回传给原提问人，不会自动扩大 Bot 授权或重放命令。
+能力执行链也会强制 Owner 审批策略：当 Bot capability policy 设置 `requireOwnerApproval=true`，或自定义应用 `app.json` 声明 `permissions.requiresOwnerApproval=true` 时，命令调用会先创建 Owner 审批请求并私聊 Owner，不会启动目标能力。受控的确定性命令应用可声明 `permissions.commandApproval="direct"`，表示管理员完成配置后命令直接执行；该声明只跳过命令入口的逐次审批，不授予 Bot 能力、不恢复被禁用的命令，也不绕过应用预检。已复制的旧酒店签到应用会由 `availableUpgrades` 暴露显式升级项，只有客户点击后才由主进程校验并写入该声明，不能静默迁移。定时任务没有原始用户交互上下文，仍按常规审批策略处理。Owner 的处理结果只回传给原提问人，不会自动扩大 Bot 授权或重放命令。
 
 ## 5.1 能力与自定义应用
 
@@ -148,6 +157,8 @@ Skill 规则校验由 `electron/skill-review.ts` 承担。配置中的 `runtime.
 - 统一执行分派由 `electron/capability-executor.ts` 承担，负责把 Skill / 套件 / Workflow / 自定义应用 capability 绑定到 Claude Agent 或 app runner。
 - `capabilityGovernanceDiagnostics` 会为能力页生成扩展治理诊断，集中检查自定义应用入口和权限风险、套件缺失依赖、Workflow 步骤引用缺失。诊断只用于授权前可观测性，不自动改变 Bot 授权。
 - 命令、定时任务和 Owner 审批阻断会写入 `state/bots/<bot-id>/capability-audit.jsonl`。主进程通过只读 IPC 汇总最近审计和按 Bot/能力/触发面的统计，能力页治理控制台展示授权引用、policy、命令/定时绑定和审计结果。审计是运行证据，不参与授权判定。
+
+内置自定义应用复制时会在 `.qft-app-state.json` 保存 `templateOrigin.id` 和 `templateOrigin.version`。`discoverCustomApps()` 将本地记录与当前内置模板版本比较，仅向 `availableUpgrades` 暴露升级项；渲染层显示提示，不能自动调用升级。客户点击后，`applyCustomAppUpgrade()` 在临时目录备份本地应用，合并新版模板代码与 manifest，保留应用身份、权限选择、上下文策略和业务配置，重新校验成功后更新来源版本，失败则恢复备份。历史酒店签到副本通过受控兼容检测完成第一次显式升级并补齐来源记录。
 
 MCP 诊断分两层：页面初始加载只执行静态检查，包括启用状态、传输类型、命令或 URL、cwd、环境变量和 Bot 授权；用户手动刷新诊断时，主进程会对静态检查通过的 `stdio` MCP 做短生命周期协议探测，执行 `initialize` 和 `tools/list`，把工具名摘要、退出码、signal 和 stderr 尾部返回渲染层后关闭进程。HTTP / SSE 当前只保存 URL 和展示“运行时未接入”诊断，不参与协议探测。每次 stdio 探测摘要会追加到 `state/mcp-diagnostics.jsonl`，静态诊断会读取最近一次探测结果用于重启后排障。探测结果只用于配置可观测性，不作为 Bot 授权来源。
 
@@ -204,6 +215,14 @@ MCP 诊断由主进程通过只读 IPC 暴露给渲染层。诊断不会启动�
 - 主进程通过只读 IPC 汇总各 Bot 的 `scheduled-runs.jsonl` 最近记录，渲染层在“定时任务”页和存储管理中展示任务名、Bot、状态、耗时和详情。该历史用于治理审计，不参与会话清理或文件缓存清理。
 
 日志条目可包含结构化 `botId`。运行台使用该字段按机器人隔离展示详细日志，并可按等级筛选；不属于机器人的应用级日志仍保留为全局日志。
+
+运行台 Bot Registry 的动画模式 Beta 完全位于渲染层：`src/main.ts` 使用 `consoleViewMode` 在原列表和 `renderAnimatedBotOffice()` 之间切换，状态来自 `RuntimeSnapshot`、`activeScheduledTasks` 和内存日志 `logs`。动画模式不会新增 IPC、不会写配置、不会启动或停止任务；HUD 中的日志、本地直聊、飞书对话和启停按钮复用既有事件处理。
+
+2.3.2 起动画模式从 CSS / Three.js 示意图重构为 Phaser 俯视运行地图。渲染层在 `mountOfficeAnimation()` 中创建 Phaser Game 和 `OfficeScene`，并在每次主 render 前调用 `disposeOfficeAnimation()` 销毁旧 Phaser Game，避免 Runtime Snapshot 刷新后动画循环残留或 canvas 高度被压缩。办公室底图、导航节点和状态路线属于同一个渲染契约：`OfficeScene.buildRoute()` 使用明确路线表，而不是无向图最短路径；它只产生 Entry -> Rest、Rest -> Task Pickup -> Active Work、Active Work -> Exception -> Rest 和 Active Work -> Rest 的正交路径。共用服务车道通过场景内预约延迟进入，防止快照刷新时机器人相互重叠或超车。货箱入库、取件与异常投递由同一路线状态驱动，不能独立穿越地图。Phaser 采用固定逻辑分辨率和 `FIT` 缩放，`.office-room-3d` 作为固定高度舞台，`#office-phaser-stage` 由 Phaser 接管 canvas；HTML 覆盖层只负责状态、图例、Bot 切换条和选中 Bot HUD。`prefers-reduced-motion: reduce` 会让场景保持静态渲染，不影响 Runtime 行为。WorkAdventure 仅作为虚拟办公室和接近式信息表达参考，因其自托管仓库许可证不适合并入本单机包，当前不复制其代码。
+
+酒店签到自定义应用通过 manifest `contextPolicy.recentImages` 声明受控上下文收集：`custom-app-runner` 可回溯最多 20 条群消息，只保留触发者本人、触发前的图片消息，下载后计算 SHA-256 并按哈希复制到当前 Bot 当前会话的 `apps/<app-id>/input/`。脚本先排除 `consumed-images.json` 中已经成功写表的内容哈希，再对窗口内全部未消费图片逐张请求 `visionRequest`，按 `sourceMessageId` 保留消息批次关系并一次归并所有入住人；逐图 OCR、全批次归并、写入回执和消费账本都位于当前会话私有 workspace。只有宿主返回成功的 `larkWriteResult` 才记录消费哈希，失败批次可在补图后重试。最终脚本只能声明 `larkSheetRequest.operation=hotel-checkin-sync`；宿主以用户态 OAuth 并行读取报名人员表与入住分房表，在 `lark-hotel-checkin` 中先把表格证件值的普通空白、分隔横线、零宽字符、全角数字和全角 X 规范化，再执行完整 15/18 位精确唯一匹配、受限姓名兜底、房号冲突检查和幂等判断；科学计数法或已丢失精度的值不能恢复。无匹配或重复匹配只返回脱敏尾号、配置范围、证件列、读取行数和可解析数量。全部目标单元格随后编译为一次 `sheets +batch-update` 严格事务，dry-run 后执行并逐格回读。读取适配器兼容 lark-cli 1.0.64 的 `annotated_csv/col_indices/row_indices` 和新版结构化 rows。该协议不向脚本下放 Bot Secret、OAuth Token 或任意 lark-cli 参数。
+
+运行台“本地直聊”入口由渲染层以独立弹窗承载，并调用 `runtime:send-local-bot-message` IPC。主进程构造 `sourceAppId="local-bot-chat"`、`chatType="local"`、`chatId="local:direct"` 的合成 `ChatMessage`，再复用 `runWithTaskSlot` 和 `handleMessage`。附件选择走 `runtime:select-local-bot-chat-attachments` 白名单文件对话框；发送前主进程把用户选择的图片、Office、PDF、CSV、文本或其他本地文件复制到 `state/bots/<bot-id>/messages/<message-id>/attachments/` 受管目录，并转换为 `ChatMessageResource` 进入既有资源准备、Office/PDF/CSV/文本预处理和文件缓存链路，Agent 不依赖原始本地路径。Runtime 对该消息启用本地 reply capture：普通 Agent 回复、命令回复、`/new` 重置反馈和 Browser Agent 文本结果都回到本机窗口，不调用 IM Provider；纯文本本地消息跳过平台附件下载。会话仍由 `SessionStore` 写入当前 Bot 的 `sessions.json`，因此存储管理、排障包和 transcript 时间线可继续复用同一套结构。Browser Agent 在本地直聊中可执行受控文本任务结果，但扫码截图、续跑卡片和过程视频等飞书附件发送会在本地消息场景下降级为不发送，避免误向飞书通道投递。
 
 运行台“对话列表”诊断使用内置 runtime capability `runtime:lark-chat-list-viewer` 控制，默认不授予任何 Bot。授权后主进程才接受 `lark:chat-list` IPC，并以当前 Bot 的 bot 身份调用 `lark-cli im +chat-list`。该能力只返回远端对话元数据，不改变消息路由、去重、会话 key 或补处理历史机制。选中对话后的详情来自现有会话存储：私聊通过 `conversationKey === chat_id` 匹配，群聊通过 `conversationKey` 前缀 `chat_id:` 匹配，渲染层可按发送者分组或将多个 session transcript event 展平后按时间合并展示。
 

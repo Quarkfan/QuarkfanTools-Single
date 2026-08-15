@@ -28,7 +28,9 @@
 
 每个飞书 Bot 可配置“历史补处理 Beta 上限”，默认 50，范围 1-500。运行台中正在运行的飞书 Bot 会显示“补处理历史 Beta”按钮，用于断网或长连接中断恢复后手动拉取该 Bot 已记录 chat 游标之后的历史消息。补处理只处理已有游标的 chat，不会扫描 Bot 从未看见过的会话；拉取到的消息仍会经过 mention 路由、Beta 职责判断、去重和原有任务队列。该能力依赖飞书历史消息接口和现场权限，当前仍按 Beta 使用。
 
-运行台的“对话”按钮是 Bot 专属本机诊断入口。默认没有 Bot 可用；需要先在 Bot 编辑弹窗的“能力”分组勾选“飞书对话列表诊断”。启用后，在运行台对应 Bot 行点击“对话”，应用会以该 Bot 的 bot 身份调用 `lark-cli im +chat-list` 获取 Bot 可见群聊和私聊，只展示对话名称、类型、`chat_id` 和最近消息时间。选中对话后，应用只按 `chat_id` 查询已有本地 `sessions.json`，不会新增远端消息正文拉取通道。群聊会匹配同一 `chat_id` 下的多个 `chat_id:sender_id` 会话，可按发送者分组，也可合并为按时间排序的时间线。
+运行台的“本地直聊”按钮是 Bot 专属本机对话入口。点击后会弹出本机对话窗口，用户不经过飞书通道即可直接向该 Bot 发送消息，Runtime 会复用该 Bot 的模型 Provider、Skill 授权、命令、能力授权、并发队列和会话存储；会话键固定为 `local:direct`。该入口不要求飞书 Bot 正在监听，适合本机排障、验证 Bot 配置或在飞书外继续和某个机器人对话。输入区固定在弹窗底部，可选择图片、Office、PDF、CSV、文本和其他本地文件；发送前应用会把附件复制到 Bot 消息的受管附件目录，再进入现有资源预处理和缓存链路。需要清空本地直聊上下文时，在输入框发送 `/new`、`新对话` 或 `重置会话`。
+
+运行台的“飞书对话”按钮是 Bot 专属本机诊断入口。默认没有 Bot 可用；需要先在 Bot 编辑弹窗的“能力”分组勾选“飞书对话列表诊断”。启用后，在运行台对应 Bot 行点击“飞书对话”，应用会以该 Bot 的 bot 身份调用 `lark-cli im +chat-list` 获取 Bot 可见群聊和私聊，只展示对话名称、类型、`chat_id` 和最近消息时间。选中对话后，应用只按 `chat_id` 查询已有本地 `sessions.json`，不会新增远端消息正文拉取通道。群聊会匹配同一 `chat_id` 下的多个 `chat_id:sender_id` 会话，可按发送者分组，也可合并为按时间排序的时间线。
 
 ## 2. Skill 来源
 
@@ -68,6 +70,16 @@ Skill 市场顶部提供“Skill 规则校验”区域。规则以自然语言�
 导入资源不等于授权给 Bot。授权前应先处理扩展治理中的 `ERROR` 和 `WARN` 项；高风险自定义应用只应授权给明确可信的 Bot，并结合 Owner 审批策略使用。
 
 Bot 编辑弹窗可为 MCP、自定义应用和套件授权行配置运行策略：`Agent + 命令 + 定时`、`仅 Agent`、`Agent + 命令`、`Agent + 定时`、`使用前 Owner 审批` 或 `已授权但禁用运行`。策略会写入 `capabilityRefs[].policy`，保存 Bot 配置时不会被默认值覆盖。
+
+酒店签到等声明 `permissions.commandApproval="direct"` 的受控命令应用会显示“命令直接执行”，同时保留“已授权但禁用运行”选项。客户已经复制的旧签到应用不需要重新复制：新版会在“能力 > 自定义应用”对应行显示“可升级”和“立即升级”；客户点击并看到“应用升级成功”后才会切换为直接命令。升级会更新内置模板代码和平台声明，表格 Token、Sheet ID、列映射和写入开关保持原值，不会静默迁移。
+
+签到模板 `0.3.2` 修复模型正向说明被误判为失败原因。客户已有 `0.3.1` 副本安装新包后，在“能力 > 自定义应用”点击该应用的“立即升级”，看到“应用升级成功”后再测试即可；无需重新复制应用、重配命令、OAuth、表格 Token、Sheet ID、列映射或写入开关。
+
+签到模板 `0.3.3` 进一步按现场交互收口：先发送全部图片，图片消息本身不要 @Bot，最后单独 `@Bot 签到`；应用只在指令出现时向前读取同一发送者最多 20 条消息，忽略成功消费的图片，并把其余所有未处理消息批次一起签到。只有严格写表事务成功才消费图片，失败可补图重试。纯数字房号末位被模型描述为 `9/P` 时按 `9` 归一化，不再仅因此人工阻断。排障时可用“高速工作流已委派命令”确认真正的签到入口；单独 `[post 消息]` 的 Agent 回复不是签到命令结果。
+
+报名表证件匹配由客户端 Runtime 执行，不在签到应用脚本内。Runtime 会先规范化证件列中的普通空白、分隔横线、零宽字符、全角数字和全角 X，再要求完整 15/18 位号码唯一匹配；科学计数法或已丢失精度的表格数值无法恢复，应把证件列设为文本后重新录入。失败信息中的脱敏尾号、读取范围、证件列、读取行数和可解析证件数量可用于区分 OCR、范围、配置和单元格格式问题。完整号码只可在客户本机私有 `normalization-cache.json` 中核对，不得进入普通日志或排障包。此匹配逻辑随客户端发布，更新时不需要重建签到应用副本或重新授权。
+
+所有从内置模板新复制的应用都会在 `.qft-app-state.json` 记录来源模板 ID 和版本。应用升级后，系统启动或刷新能力目录时比较内置版本；发现新版只显示提示，不自动应用。点击“立即升级”后主进程会先备份本地应用到临时目录，再更新模板文件和平台 manifest 字段，同时保留应用 ID、名称、权限选择、上下文策略及模板外业务配置；校验失败会恢复原目录。升级成功后列表移除“可升级”，生命周期变为“已升级”，并展示新的模板版本。
 
 当 Bot capability policy 设置 `requireOwnerApproval=true`，或自定义应用 `app.json` 声明 `permissions.requiresOwnerApproval=true` 时，命令调用会先私聊 Owner 创建审批请求，不会直接执行目标能力。定时任务命中该策略时会失败并在运行历史中记录“需要 Owner 审批”，同时向任务投递 chat 发送失败告警，避免无人值守任务绕过审批边界。
 
@@ -168,6 +180,12 @@ Bot 编辑弹窗中的任务区以列表展示任务摘要和操作；列表中�
 
 2.2.13 起浏览器 Skill 扩展治理进入系统设置和完整配置。`runtime.browserWorkflowGovernance` 控制默认 `runtimeOnly`、默认禁用工具、默认审批模式、通用后台触发词、网页操作意图词、人工认证触发词和敏感动作触发词；支持人员可以在应用“配置 > 系统设置 > 浏览器 Skill 扩展治理”中维护，也可以通过完整配置导出/导入迁移。具体客户系统仍必须在自己的 Skill 目录中提供 `browser-workflow.json`，声明 `triggers`、`excludeTriggers`、入口、登录后页面、认证、敏感动作和终止条件。认证必须写成结构化契约：二维码、扫码、OAuth、SSO、企业微信登录等外部认证使用 `authentication.flow:"external-wait"`；账号密码登录使用 `credential-login`；验证码使用 `captcha-assisted`；短信/OTP/MFA 使用 `otp-assisted`；需要用户输入一次性信息但不是扫码时使用 `manual-input`。不要为新增客户后台继续修改 `electron/claude.ts`、`electron/runtime.ts` 或 runner；除非是跨 Skill 通用能力，否则应落在 Skill 目录或全局治理配置中。
 
+能力工厂 Beta 用于生产和迭代上述能力，而不是绕过治理。支持侧可进入“能力工厂”，先在左侧 Build Target 选择新建 Skill、新建 Browser Workflow Kit、修改 Skill、修改 Browser Workflow Kit 或配置变更，再用对话窗口生成普通 Skill、Browser Skill 或配置变更草稿；也可直接填写 New Browser Workflow Kit 表单。Builder 对话接入 Claude Agent SDK 内核并注入默认职责提示词，用于理解需求、解释草稿、追问缺失信息和提示风险；真正生成、发布、应用和探索仍走受控流程。修改已有能力时，外部导入、本地生成、Git 市场和内置来源均可作为目标；“修改 Skill”只调整 `SKILL.md`、`knowledge/`、`references/` 与受控 `scripts/`，不会改 `browser-workflow.json`；“修改 Browser Workflow Kit”才调整认证 flow、触发边界、敏感动作、浏览器模式和认证探索。如果目标来自内置或 Git 市场，发布后会形成本地覆盖版本，不会改写原始目录；外部导入 Skill 会在受管本地副本上发布修订。Browser Workflow Kit Builder 至少需要系统入口 URL 和认证 flow，建议同时填写系统类型、稳定 sessionKey、触发词、排除触发词、目标任务和敏感动作。点击发布前，草稿只位于 `workspace/builder/drafts/<draft-id>/`；发布后才写入 `workspace/skills/<skill-id>/`，并且仍需要在 Bot 编辑器里显式授权。
+
+认证探索 Loop 有“只规划”和“真实执行”两种用法。只规划会生成 `isolated`，以及用户显式允许后的 `managed-browser` 尝试计划，不打开浏览器，也不会把无头标记为失败。真实执行会调用 Browser Agent Runtime，默认先跑 `isolated`；只有能力工厂里勾选允许托管可见 Chrome 时，才交叉尝试 `managed-browser`。探索结果会更新草稿中的 `references/auth-exploration.md` 和 `browser-workflow.json.browserModeAssessment`。如果 `isolated` 打通，应保持默认无头；如果只有 `managed-browser` 打通，Skill 可标记为需要用户明确要求可见托管 Chrome；如果两者都未打通，应继续补充凭据、验证码、OTP、扫码或人工确认信息，不要把客户系统规则写进 Runtime。
+
+系统问答助手 Beta 用于支持侧和用户快速查配置、排障和打开配置页面，不用于创建 Skill。点击右下角 `?` 图标可打开独立问答窗口；状态写入 `workspace/assistant/`，不会复用能力工厂的 `workspace/builder/`。助手对话接入 Claude Agent SDK 内核并注入默认职责提示词，窗口支持新建会话、切换历史会话、查看当前会话详情和发送后自动滚动。用户可询问当前 Bot、模型 Provider、OAuth scope、MCP、命令、定时任务、Runtime 并发等配置；也可要求打开模型、Bot/OAuth、MCP、技能市场、自定义应用、定时任务、运行台日志、能力治理或存储管理页面。需要改配置时，助手会生成独立配置草稿，确认应用后才写入真实配置并重启 Runtime。
+
 Browser Agent 支持 `isolated`、`managed-browser` 和 `user-chrome` 三种模式。`isolated` 是默认推荐路径：使用用户本机 Google Chrome 的 headless 模式和 QuarkfanTools 自己的受控 browser-use profile，不复用用户日常 Chrome 登录态，也不拉起可见 Chrome 窗口；同一 Bot、同一 Skill、同一 chat_id 和 sender_id 会得到稳定 Browser Agent session，登录态、cookie 和本地存储保存在当前 workspace 的 `.browser-agent-sessions/` 下，避免每轮重新扫码登录。Runtime 会在 Agent 只输出 `BROWSER_AGENT_TASK` 时自动补入当前飞书 `chat_id`、发送者和消息 ID，并根据已授权 Skill 的 `browser-workflow.json` 把模型输出的随机 `sessionKey` 归一到业务工作台 key，例如 `yld365-oms` 或 `yld365-mobiao`；域名、登录页、SSO 跳转页和当前 URL 只作为入口或恢复线索，不作为会话身份。Skill 明确提供 `sessionKey` 时也只作为当前发送者归属内的子键，不允许跨发送者复用登录态。涉及扫码登录、二维码、OAuth、SSO 或企业微信登录时，Runtime 会自动保活受控浏览器会话，并把该任务纳入 Owner 审批窗口；返回二维码截图后，用户可以扫码，下一轮请求会优先重连该会话，重连失败时也会用同一 profile 重开。保活会话的 `keepAliveExpiresAt` 与 Owner 授权窗口一致，到期前 Runtime 会私聊 Owner 请求续期；通过后继续保活一个周期，拒绝则关闭对应浏览器进程并写回 session 元数据；Owner 暂不处理时授权窗口会过期，但浏览器工作台和登录 profile 仍保留，后续任务需要重新审批后再复用。
 
 内置 `yld365-mobiao-assistant` 用于魔表（魔介魔数据 / `f-admin.yld365.cn`）后台，和 OMS 一样走 Browser Agent Runtime，但登录方式是用户名、密码和图片验证码，不是扫码登录。支持侧测试已确认 `https://f-admin.yld365.cn/login` 在 headless `isolated` 路径下可打开，并能看到“魔介魔数据 / 在线表单管理系统”登录页和验证码图片；一轮高分辨率验证码近景识别成功后进入 `https://f-admin.yld365.cn/forms`，页面标题为“我的表单 - 魔介魔数据”。正式 Skill 不应唤起可见浏览器，也不应仅因为 URL 或页面标题包含 `/login` / `登录` 就触发“扫码截图已发送”或“扫码/登录完成后继续”卡片。用户必须在当次需求中提供用户名和密码，Runtime/Skill 不保存凭据。验证码只能基于当前页面截图识别，不要单独访问验证码图片地址、新开标签页查看验证码或主动刷新页面取码，因为这些行为可能导致验证码刷新；验证码识别应优先保存高分辨率验证码近景截图，验证码错误后页面自动刷新时，最多基于新页面重试 3 次。若多模态识别明显不可靠、连续识别不正确或无法确认验证码，应把当前验证码近景截图发给原始用户请求人工输入，收到后复用同一会话和当前页面继续提交；用户未回复、人工输入仍失败或总尝试达到 3 次时停止并保留验证码近景截图和完整页截图。
@@ -251,7 +269,11 @@ Owner 审批结果只作为人工处理结论回到原提问人，不会自动�
 
 “定时任务”页会集中展示各 Bot 的任务、启用状态、计划、目标、投递 chat、上次状态、下次计划时间、失败重试和暂停原因，并提供“立即执行”和编辑入口。任务列表上方会展示当前正在执行中的任务名称、所属 Bot、触发方式和启动时间，便于现场确认手动触发或计划触发是否已经进入 Runtime。存储管理仍会展示最近定时任务运行历史。运行历史读取各 Bot 的 `state/bots/<bot-id>/scheduled-runs.jsonl`，以摘要列表展示任务、Bot、状态、开始时间和耗时；详情通过弹窗查看，Workflow 任务会在详情中包含步骤状态和短输出摘要，手动运行会在详情中标记“手动触发”。列表支持按 Bot 和状态筛选。会话清理和文件缓存清理不会删除这些运行历史。
 
-运行台不再提供顶部 Tab 栏，也不再提供混合全部 Bot 的“执行日志”Tab 或全局“对话列表”Tab。控制台默认直接展示 Bot 列表；需要看日志时，在对应 Bot 行右侧点击“日志”按钮，进入该 Bot 的专属日志页；需要看飞书对话时，点击“对话”按钮，进入该 Bot 的专属飞书对话列表页。两个页面标题都会显示机器人名称，避免用户靠内容区小字判断归属。
+运行台不再提供顶部 Tab 栏，也不再提供混合全部 Bot 的“执行日志”Tab 或全局“对话列表”Tab。控制台默认直接展示 Bot 列表；需要看日志时，在对应 Bot 行右侧点击“日志”按钮，进入该 Bot 的专属日志页；需要本机直接和某个 Bot 对话时，点击“本地直聊”；需要看飞书对话诊断时，点击“飞书对话”，进入该 Bot 的专属飞书对话列表页。各页面标题都会显示机器人名称，避免用户靠内容区小字判断归属。
+
+2.3.2 运行台 Bot Registry 支持“列表 / 动画 Beta”切换。动画模式是只读运行态可视化，已从 CSS / Three.js 示意图重构为 Phaser 俯视运行沙盘，并借鉴 WorkAdventure 的虚拟办公室表达但不并入其代码：`src/assets/office-animation/redesigned/ops-floor-v4.png` 提供与运行逻辑同源的入口、任务传送/堆放区、Active Work、Rest Bay、Exception Bay、墙体和物理门洞；`officeNavNodes` 与固定路线表必须随底图同步维护，避免视觉墙体和逻辑路线脱节。Bot 简化为俯视小单位，未启动、待配置、空闲、忙碌、排队和异常会有不同巡游、工作抖动、脉冲或震动状态。动画路径只使用 Entry -> Rest、Rest -> Task Pickup -> Active Work、Active Work -> Exception -> Rest 与 Active Work -> Rest 四条正交业务路线，并为共用服务车道做进入预约，避免从当前位置直接斜切穿越墙壁、工位、重叠或超车；Active 任务会先经过 Task Pickup，异常任务先到 Exception Bay 投递，再返回 Rest。移动速度为恒速线性移动，移动过程中统一显示“移动中”姿态，只有到达 Rest / Alert / Active 泊位后才切换为休息、异常或忙碌姿态。选中机器人会打开工作流 HUD，展示 Provider、Skill 数、能力数、最近日志以及日志、本地直聊、飞书对话、启停快捷入口；悬停机器人会显示轻量状态气泡和临时路径辅助，底部 Bot 条可快速切换目标。动画模式只消费 Runtime Snapshot、定时任务状态和 Bot 日志，不改变监听、投递、并发队列、本地直聊或 Browser Agent 治理。排查动画模式时应先确认 Phaser canvas 使用 `FIT` 完整显示 `.office-room-3d`；如果看到被压成长条，优先检查 `.page-tab-panel.active` 是否覆盖了 flex 布局，以及 `disposeOfficeAnimation()` / `mountOfficeAnimation()` 是否在 render 生命周期中成对执行。
+
+2.3.2 UI 布局按客户端工作台收束：运行台、能力工厂、配置、技能市场、存储管理和定时任务中心尽量固定在主视窗内，长内容只在列表、日志、详情和弹窗内容区局部滚动。高速工作流页仅承载规则列表；规则新建和编辑进入独立大弹窗，正文使用独立滚动区，保存和删除操作固定在弹窗底部，避免受到主工作区高度限制。新增长列表或可刷新列表时，仍需要维护 `src/main.ts` 的 `scrollRestoreSelectors` 和 `renderScrollScope()`，避免 runtime snapshot/log 刷新后丢失用户当前查看位置。
 
 Bot 专属日志页工具栏提供“导出排障包”。点击后应用会弹出保存位置选择框，并生成 ZIP 文件，便于用户直接发给支持排查现场问题。排障包包含 `README.txt`、脱敏配置/快照、内存日志、落盘日志、存储统计、定时任务历史、MCP/平台诊断和能力审计摘要。导出时会递归脱敏名称中包含 Secret、Token、API Key、Password、Authorization 等的字段；日志本身仍可能包含用户发送的消息正文、文件名、chat id 或错误详情，客户有严格合规要求时应先自行检查再外发。
 
@@ -323,6 +345,7 @@ Codex App 走 Clash，本机网络恢复后应撤回这些环境变量并重启 
 - 用户态 OAuth 必须从 QuarkfanTools 配置页发起；不要让聊天用户在 Agent 会话内执行 `lark-cli auth login` 或扫码授权。
 - Bot 编辑弹窗会在打开时调用 `lark-cli auth status --json` 检测当前 Bot 专属 HOME 下的用户态 token，并在 OAuth 按钮旁显示“待授权 / 已授权 / 已过期”状态；授权完成后无需去运行台查日志，状态会自动刷新。
 - 状态为“已授权”只代表当前 Bot 有可用用户态 token，不代表该 token 一定包含某个业务任务需要的额外 scope。多维表格读取、写入或用户态发消息失败时，仍应把错误中缺失的 scope 加入“用户态 OAuth 额外权限”后重新授权。
+- 活动酒店签到按现场规则使用用户态 OAuth 读写飞书电子表格。目标 Bot 的开放平台应用和“用户态 OAuth 额外权限”都需要包含 `sheets:spreadsheet`，授权用户还必须拥有目标表编辑权。签到应用从同一发送者最近 20 条消息收集图片，按内容哈希缓存识别，再通过一次严格 `sheets +batch-update --as user` 同步报名状态、床位状态和实际房号；详细上线步骤随包位于 `docs/hotel-checkin.md`。
 
 ### 能回复消息但无法读取飞书文档或云 PPT
 
@@ -490,6 +513,16 @@ release/arm64/
 
 `release/` 是本机忽略目录，不提交到 Git。另一台电脑从 Git 拉取代码后不会拿到本机已验证的 DMG / ZIP；如果需要在那台电脑生成安装包，应先安装依赖并执行 `npm run pack:mac`，或者通过外部分发渠道获取已校验的归档产物。
 
+当前 `2.3.2` 最近一次 arm64 产物位于 `release/arm64/`：
+
+```text
+release/arm64/QuarkfanTools-2.3.2-arm64.dmg
+release/arm64/QuarkfanTools-2.3.2-arm64.zip
+release/arm64/QuarkfanTools-2.3.2-arm64.zip.blockmap
+```
+
+最近一次校验哈希为：DMG `72aa148d0d9b9bac10622ae6be4ba1548bf8f8931cc5fb0aa87cacaab8c7f415`，ZIP `8e279c29a1a53d353e525949b6b574db74aeabad0a048898e5996934bc822eae`，blockmap `115c599575e427860d239a4b6e1e79163c74ac99d8b287ac8c887d2523875669`。该包已确认 app 版本 `2.3.2`、主程序 arm64，DMG `hdiutil verify` 和挂载检查通过，Browser Agent Python runtime 可导入 `browser_use` / `mcp`；其中包含内置应用模板升级检测、“可升级 / 立即升级 / 应用升级成功”交互和活动酒店签到 `0.3.3` 模板。签到应用会在指令前最多 20 条消息中忽略已成功消费的图片、归并全部未处理批次，只有两张表事务成功才消费图片，并按纯数字规则处理房号末位 `9/P` 歧义；签到配置保存前会规范化和校验 A1 读取范围。报名表证件匹配 Runtime 兼容空白、分隔横线、零宽字符、全角数字和全角 X，仍要求完整 15/18 位唯一匹配；无匹配只返回脱敏尾号、读取范围、证件列、读取行数和可解析数量。该同版本构建替换上一轮 `2.3.2` 产物；同时包含模型 Provider 摘要列表与可滚动独立详情弹窗、完整签到配置手册、飞书历史图片兼容和高速工作流独立编辑弹窗，以及既有 2.3.2 UI 大调整、本地直聊和 Phaser 俯视运行沙盘动画模式 Beta。当前 electron-builder 配置不会稳定生成 `latest-mac.yml`，不要把缺少该文件误判为打包失败；以 DMG、ZIP、ZIP blockmap 和包内 app 校验为准。该包未使用 Developer ID 签名，也未公证。
+
 正式发布归档按版本目录保存，结构与 1.x 系列保持一致。例如 `v2.2.0` 的最终可分发文件位于：
 
 ```text
@@ -516,8 +549,8 @@ release/v2.2.0/
 9. 用 `hdiutil imageinfo` 确认 DMG 为 `partition-scheme: none`，分区为 `Apple_HFS` / `HFS+`，再挂载 DMG，确认包含 `QuarkfanTools.app` 和指向 `/Applications` 的快捷方式。
 10. 挂载 DMG 后检查包内 `QuarkfanTools.app/Contents/Resources/runtime/browser-use/arm64/bin/python` 存在并可执行；如本轮改动涉及 Browser Agent，补跑包内 runtime 或本地 runtime 的浏览器 PoC。
 11. 如本轮改动涉及浏览器 Skill 扩展治理，确认 `config/default.json` 包含 `runtime.browserWorkflowGovernance`，应用内“系统设置”能显示并保存该配置，内置 Skill 的 `browser-workflow.json` 能随包进入 `Resources/builtin-skills/`。
-11. 归档到 `release/vX.Y.Z/`，并按“最近两个 2.x 版本”规则清理旧归档。
-12. 在 `STATUS.md` 记录命令、结果、归档路径、保留目录和未签名/未公证状态。
+12. 归档到 `release/vX.Y.Z/`，并按“最近两个 2.x 版本”规则清理旧归档。
+13. 在 `STATUS.md` 记录命令、结果、归档路径、保留目录和未签名/未公证状态。
 
 当前没有配置代码签名和 Apple 公证，安装时可能出现系统安全提示。
 

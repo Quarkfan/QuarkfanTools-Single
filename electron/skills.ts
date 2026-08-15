@@ -35,7 +35,8 @@ export async function discoverSkills(): Promise<SkillSummary[]> {
           description: frontmatterValue(content, "description"),
           path: skillPath,
           knowledgePath: path.join(skillDir, "knowledge"),
-          source: root.source
+          source: root.source,
+          hasBrowserWorkflow: await hasFile(path.join(skillDir, "browser-workflow.json"))
         });
       } catch {
         // Ignore directories without a valid SKILL.md.
@@ -43,6 +44,15 @@ export async function discoverSkills(): Promise<SkillSummary[]> {
     }
   }
   return skills;
+}
+
+async function hasFile(file: string): Promise<boolean> {
+  try {
+    await access(file);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 async function skillDirectories(root: string): Promise<string[]> {

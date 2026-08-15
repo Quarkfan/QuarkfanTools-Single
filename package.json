@@ -1,6 +1,6 @@
 {
   "name": "quarkfantools",
-  "version": "2.2.15",
+  "version": "2.3.2",
   "private": true,
   "description": "Local macOS Feishu skill agent powered by Claude Agent SDK",
   "main": "dist-electron/main.js",
@@ -12,6 +12,7 @@
     "@wecom/cli": "0.1.9",
     "fast-xml-parser": "^5.8.0",
     "isomorphic-git": "^1.38.4",
+    "phaser": "^3.90.0",
     "unzipper": "^0.12.3"
   },
   "devDependencies": {
@@ -51,6 +52,14 @@
       {
         "from": "config/default.json",
         "to": "config/default.json"
+      },
+      {
+        "from": "docs/system-assistant.md",
+        "to": "docs/system-assistant.md"
+      },
+      {
+        "from": "docs/hotel-checkin.md",
+        "to": "docs/hotel-checkin.md"
       },
       {
         "from": "node_modules/@larksuite/cli",

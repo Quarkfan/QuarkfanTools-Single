@@ -1,6 +1,10 @@
 import "./style.css";
 import logoUrl from "../logo.png";
-import type { AppConfig, AppInfo, BotConfig, BrowserWorkflowGovernanceConfig, CapabilityAuditReport, CapabilityAuditSummary, CustomAppPreview, LarkChatListItem, LarkChatListResult, LarkUserOAuthStatus, LogEntry, McpServerDiagnostic, PlatformConnectorDiagnostic, RuntimeSnapshot, ScheduledTask, ScheduledTaskRunSummary, SessionTranscriptEvent, SkillReviewResult, SkillPreview, StorageSessionDetail, StorageStats, SuitePreview, WeComChatListResult } from "../electron/types";
+import Phaser from "phaser";
+import officeSandboxBaseUrl from "./assets/office-animation/redesigned/ops-floor-v4.png";
+import officeRobotIdleUrl from "./assets/office-animation/redesigned/robot-worker.png";
+import officeTaskCrateUrl from "./assets/office-animation/redesigned/task-crate.png";
+import type { AppConfig, AppInfo, AuthExplorationReport, BotConfig, BrowserAgentAuthenticationFlow, BrowserSkillBuilderInput, BrowserWorkflowGovernanceConfig, BuilderDraft, BuilderState, CapabilityAuditReport, CapabilityAuditSummary, CustomAppPreview, FastWorkflow, LarkChatListItem, LarkChatListResult, LarkUserOAuthStatus, LocalBotChatAttachmentInput, LogEntry, McpServerDiagnostic, ModelProviderConfig, PlatformConnectorDiagnostic, RuntimeSnapshot, ScheduledTask, ScheduledTaskRunSummary, SessionTranscriptEvent, SkillReviewResult, SkillPreview, StorageSessionDetail, StorageStats, SuitePreview, SystemAssistantDraft, SystemAssistantState, WeComChatListResult } from "../electron/types";
 
 const app = document.querySelector<HTMLDivElement>("#app")!;
 let snapshot: RuntimeSnapshot;
@@ -11,28 +15,51 @@ let mcpDiagnostics: McpServerDiagnostic[] = [];
 let platformDiagnostics: PlatformConnectorDiagnostic[] = [];
 let capabilityAudit: CapabilityAuditReport = { summaries: [], recent: [] };
 let applicationInfo: AppInfo;
-let activeView: "console" | "skills" | "capabilities" | "scheduled" | "config" | "storage" = "console";
+let systemAssistant: SystemAssistantState = { chats: [], drafts: [] };
+let selectedAssistantChatId = "";
+let lastAssistantDraft: SystemAssistantDraft | null = null;
+let builder: BuilderState = { chats: [], drafts: [] };
+let selectedBuilderChatId = "";
+let lastBuilderDraft: BuilderDraft | null = null;
+let lastAuthExplorationReport: AuthExplorationReport | null = null;
+let shouldScrollBuilderToBottom = false;
+let builderMode: "create-skill" | "create-browser" | "revise-skill" | "revise-browser" | "config" = "create-browser";
+let selectedBuilderSkillName = "";
+type ActiveView = "console" | "builder" | "skills" | "capabilities" | "scheduled" | "config" | "storage";
+let activeView: ActiveView = "console";
 let selectedBotId = "";
+let animationHudOpenBotId = "";
 let logLevel: "all" | LogEntry["level"] = "all";
 let runHistoryBotFilter = "all";
 let runHistoryStatusFilter: "all" | ScheduledTaskRunSummary["status"] = "all";
 let cacheBotFilter = "all";
 let cacheSourceFilter = "all";
 let showReleaseNotes = false;
+let showSystemAssistant = false;
+let shouldScrollSystemAssistantToBottom = false;
+let shouldScrollLocalBotChatToBottom = false;
+let localBotChatModalBotId = "";
+let localBotChatAttachments: LocalBotChatAttachmentInput[] = [];
 type MarketSource = "all" | "local" | "market" | "builtin" | "unused";
 let marketSource: MarketSource = "all";
 let marketSearch = "";
-let activeCapabilitySection: "overview" | "diagnostics" | "mcp" | "suites" | "apps" | "audit" = "overview";
-let activeConsoleSection: "bots" | "botLogs" | "botChats" = "bots";
-let activeConfigSection: "model" | "system" | "customApps" | "market" | "mcp" | "bots" = "model";
+let activeCapabilitySection: "overview" | "diagnostics" | "mcp" | "suites" | "apps" | "audit" | "fast-workflows" = "overview";
+let activeConsoleSection: "bots" | "botLogs" | "botChats" | "botLocalChat" = "bots";
+let consoleViewMode: "list" | "animation" = "list";
+let activeConfigSection: "model" | "runtimeModel" | "runtimeAgent" | "browserGovernance" | "appearance" | "customApps" | "market" | "mcp" | "bots" = "model";
 let activeStorageSection: "cleanup" | "sessions" | "cache" | "artifacts" | "runs" = "cleanup";
 let activeScheduledSection: "tasks" | "runs" = "tasks";
 type BotEditorSection = "basic" | "platform" | "delivery" | "skills" | "capabilities" | "commands" | "scheduled";
 let activeBotEditorSection: BotEditorSection = "basic";
 const pendingUiActions = new Set<string>();
+let uiFeedback: { level: LogEntry["level"]; message: string; detail?: string; id: number } | null = null;
 let preview: { title: string; body?: string; html?: string } | null = null;
+let showSkillReviewRules = false;
 const skillReviewResults: Record<string, SkillReviewResult> = {};
 let editingBotId = "";
+let editingModelProviderIndex: number | "new" | null = null;
+let editingFastWorkflowId = "";
+const draftFastWorkflowIds = new Set<string>();
 let editingScheduledTaskId = "";
 const draftScheduledTaskIds = new Set<string>();
 let botEditorScrollTop = 0;
@@ -43,11 +70,14 @@ let larkChatListStatus: Record<string, { level: LogEntry["level"]; text: string;
 let larkUserOAuthStatus: Record<string, LarkUserOAuthStatus | { tokenStatus: "checking"; message?: string }> = {};
 let selectedLarkChat: { botId: string; chatId: string } | null = null;
 let larkChatSessionDetails: Record<string, StorageSessionDetail[]> = {};
+let localBotChatSessionDetails: Record<string, StorageSessionDetail[]> = {};
 let larkChatTimelineMode: "grouped" | "merged" = "grouped";
 let larkChatEventFilter: "all" | SessionTranscriptEvent["type"] = "all";
 let larkChatLevelFilter: "all" | LogEntry["level"] = "all";
 let wecomInitStatus: Record<string, { level: LogEntry["level"]; text: string }> = {};
 let wecomChatListStatus: Record<string, { level: LogEntry["level"]; text: string; result?: WeComChatListResult }> = {};
+let officeAnimationRuntime: { dispose: () => void; refresh: (bots: BotConfig[]) => void } | null = null;
+const officeBotMotionMemory = new Map<string, { x: number; y: number; state: ReturnType<typeof botVisualState>["state"] }>();
 const systemThemeMedia = window.matchMedia("(prefers-color-scheme: dark)");
 const WECOM_PROVIDER_CLOSED_MESSAGE = "企业微信 Provider 因官方能力限制暂时封闭。当前版本不会启动企业微信监听、轮询、聊天列表获取或结果投递；已填写配置会保留，后续方案明确后再开放。";
 const LARK_CHAT_LIST_VIEWER_CAPABILITY_ID = "lark-chat-list-viewer";
@@ -62,6 +92,17 @@ function appendLocalLog(level: LogEntry["level"], message: string, detail?: stri
     detail,
     botId
   }];
+  setUiFeedback(level, message, detail);
+}
+
+function setUiFeedback(level: LogEntry["level"], message: string, detail?: string): void {
+  const id = Date.now();
+  uiFeedback = { level, message, detail, id };
+  window.setTimeout(() => {
+    if (uiFeedback?.id !== id) return;
+    uiFeedback = null;
+    render();
+  }, level === "error" ? 7200 : 4200);
 }
 
 const helpTopics: Record<string, { title: string; body: string }> = {
@@ -216,6 +257,21 @@ async function refreshLarkChatListForBot(botId: string, options: { alertOnError?
   });
 }
 
+async function refreshLocalBotChatForBot(botId: string, scrollToBottom = false): Promise<void> {
+  const bot = snapshot.config.bots.find((item) => item.id === botId);
+  if (!bot) {
+    render();
+    return;
+  }
+  const key = localBotChatSessionKey(bot.id);
+  localBotChatSessionDetails = {
+    ...localBotChatSessionDetails,
+    [key]: await window.quarkfanTools.storageChatSessionDetails(bot.id, "local:direct")
+  };
+  shouldScrollLocalBotChatToBottom = scrollToBottom;
+  render();
+}
+
 function parseGovernanceList(value: FormDataEntryValue | null): string[] {
   return [...new Set(String(value ?? "").split(/[\n,]+/).map((item) => item.trim()).filter(Boolean))];
 }
@@ -241,6 +297,19 @@ function modelProviders(config: AppConfig): NonNullable<AppConfig["model"]["prov
 
 function completeModelProviders(config: AppConfig): NonNullable<AppConfig["model"]["providers"]> {
   return modelProviders(config).filter((provider) => provider.enabled && provider.baseUrl && provider.model && provider.apiKey);
+}
+
+function syncLegacyModelProviderFields(config: AppConfig): void {
+  const providers = modelProviders(config);
+  const primaryProvider = providers.find((provider) => provider.enabled) ?? providers[0];
+  config.model.providerId = primaryProvider?.id ?? "";
+  config.model.providerName = primaryProvider?.name ?? "";
+  config.model.baseUrl = primaryProvider?.baseUrl ?? "";
+  config.model.model = primaryProvider?.model ?? "";
+  config.model.apiKey = primaryProvider?.apiKey ?? "";
+  config.model.apiKeyEnv = primaryProvider?.apiKeyEnv ?? "ANTHROPIC_AUTH_TOKEN";
+  config.model.compatibilityMode = primaryProvider?.compatibilityMode ?? "anthropic";
+  config.model.multimodalEnabled = primaryProvider?.multimodalEnabled ?? true;
 }
 
 function sanitizeModelProviderId(value: string, index: number): string {
@@ -291,6 +360,15 @@ function pageTabs<T extends string>(items: Array<{ id: T; label: string; meta?: 
     </button>`).join("")}</nav>`;
 }
 
+function renderUiFeedback(): string {
+  if (!uiFeedback) return "";
+  return `<div class="ui-feedback ${escapeHtml(uiFeedback.level)}" role="status">
+    <span>${escapeHtml(uiFeedback.level === "success" ? "OK" : uiFeedback.level === "error" ? "ERR" : uiFeedback.level === "warn" ? "WARN" : "RUN")}</span>
+    <strong>${escapeHtml(uiFeedback.message)}</strong>
+    ${uiFeedback.detail ? `<small>${escapeHtml(uiFeedback.detail)}</small>` : ""}
+  </div>`;
+}
+
 function applyTheme(config: AppConfig): void {
   const preference = config.ui.theme;
   const effective = preference === "system"
@@ -302,13 +380,19 @@ function applyTheme(config: AppConfig): void {
 
 const scrollRestoreSelectors = [
   "main",
+  ".primary-nav",
   ".skill-list",
   ".logs",
   ".lark-chat-list",
   ".lark-chat-detail",
+  ".local-bot-chat-messages",
+  ".builder-chat-messages",
+  ".builder-draft-list",
+  ".builder-detail",
+  ".model-provider-list",
+  ".model-provider-modal-body",
   ".bot-editor-body",
   ".bot-editor-nav",
-  ".capability-nav",
   ".capability-content",
   ".session-list",
   ".run-history-list",
@@ -329,11 +413,137 @@ function renderScrollScope(): string {
   return activeView;
 }
 
+type NavTarget = {
+  view: ActiveView;
+  configSection?: typeof activeConfigSection;
+  capabilitySection?: CapabilitySection;
+  scheduledSection?: typeof activeScheduledSection;
+  storageSection?: typeof activeStorageSection;
+  marketSource?: MarketSource;
+};
+
+function viewLabel(): { title: string; kicker: string; description: string } {
+  if (activeView === "config") {
+    if (activeConfigSection === "bots") return { title: "机器人接入", kicker: "CONNECT / BOTS", description: "配置 Bot、平台凭据、OAuth、命令、能力授权和投递路由。" };
+    if (activeConfigSection === "model") return { title: "模型内核", kicker: "MODEL / CORE", description: "管理 Claude / OpenAI 兼容 Provider、API Key、多模态和故障切换。" };
+    if (activeConfigSection === "runtimeModel") return { title: "模型调度", kicker: "RUNTIME / MODEL", description: "调整模型 Provider 选择策略和失败切换。" };
+    if (activeConfigSection === "runtimeAgent") return { title: "Agent 限制", kicker: "RUNTIME / AGENT", description: "控制并发、单次 Agent 步数和浏览器任务授权周期。" };
+    if (activeConfigSection === "browserGovernance") return { title: "浏览器治理", kicker: "BROWSER / GOVERNANCE", description: "管理 Browser Workflow Kit 的 Runtime-only、工具禁用、触发词和审批策略。" };
+    if (activeConfigSection === "appearance") return { title: "界面外观", kicker: "UI / APPEARANCE", description: "设置客户端界面主题和显示偏好。" };
+    if (activeConfigSection === "mcp") return { title: "外部工具接入", kicker: "TOOLS / MCP", description: "维护 MCP Server、启动命令、环境变量、超时和诊断入口。" };
+    if (activeConfigSection === "market") return { title: "能力市场源", kicker: "MARKET / SOURCE", description: "配置 Git Skill 市场仓库、分支、Token 和同步行为。" };
+    return { title: "应用产物策略", kicker: "ARTIFACTS / RETENTION", description: "设置自定义应用产物的保留周期和自动清理策略。" };
+  }
+  if (activeView === "capabilities") {
+    if (activeCapabilitySection === "fast-workflows") return { title: "高速工作流", kicker: "FAST / ROUTING", description: "用命令和关键词路由消息，优先模板化回复，必要时受控委派到已有命令。" };
+    if (activeCapabilitySection === "apps") return { title: "自定义应用", kicker: "CUSTOM APPS", description: "管理自定义应用、回复后处理和受控投递能力。" };
+    if (activeCapabilitySection === "suites") return { title: "能力套件", kicker: "SUITES", description: "查看和治理多能力编排套件及其依赖关系。" };
+    if (activeCapabilitySection === "mcp") return { title: "MCP 能力", kicker: "MCP / CAPABILITY", description: "诊断外部工具能力是否可被 Bot 安全调用。" };
+    if (activeCapabilitySection === "audit") return { title: "授权审计", kicker: "AUDIT", description: "查看 Bot 能力引用、审批策略和近期触发记录。" };
+    return { title: "能力授权", kicker: "GOVERN / AUTHORIZE", description: "管理 Bot 可使用的命令、套件、自定义应用和能力引用关系。" };
+  }
+  if (activeView === "storage") {
+    if (activeStorageSection === "sessions") return { title: "会话数据", kicker: "SESSIONS", description: "查看和清理 Bot 会话、飞书对话、本地直聊和浏览器会话数据。" };
+    if (activeStorageSection === "cache") return { title: "文件缓存", kicker: "FILE CACHE", description: "查看、校验和清理附件、导出文件和资源预处理缓存。" };
+    if (activeStorageSection === "artifacts") return { title: "应用产物", kicker: "APP ARTIFACTS", description: "管理自定义应用运行产生的截图、调试文件和临时产物。" };
+    if (activeStorageSection === "runs") return { title: "运行历史", kicker: "RUN HISTORY", description: "按任务执行记录排查定时任务和补处理链路。" };
+  }
+  switch (activeView) {
+    case "console":
+      return { title: "运行与监控", kicker: "RUN / MONITOR", description: "看 Bot 在线状态、任务队列、运行日志和本地直聊，是日常值守入口。" };
+    case "builder":
+      return { title: "能力建设", kicker: "BUILD / REVISE", description: "用对话创建或修改 Skill、Browser Workflow Kit、认证探索和配置草稿。" };
+    case "skills":
+      return { title: "能力资产", kicker: "LIBRARY / MARKET", description: "查看本地、内置、导入和 Git 市场 Skill，决定哪些资产进入授权流程。" };
+    case "scheduled":
+      return activeScheduledSection === "runs"
+        ? { title: "执行历史", kicker: "RUN HISTORY", description: "查看定时任务和手动触发任务的最近执行记录、状态、耗时和失败原因。" }
+        : { title: "自动化任务", kicker: "SCHEDULE / TASKS", description: "配置定时任务、查看正在执行中的任务，并管理触发、投递和治理策略。" };
+    case "storage":
+      return { title: "数据与诊断", kicker: "DATA / DIAGNOSE", description: "管理会话、缓存、产物和诊断数据，适合排障与空间清理。" };
+  }
+}
+
+function renderPrimaryNav(): string {
+  const targetAttr = (target: NavTarget) => [
+    `data-view="${target.view}"`,
+    target.configSection ? `data-config-section="${target.configSection}"` : "",
+    target.capabilitySection ? `data-capability-section="${target.capabilitySection}"` : "",
+    target.scheduledSection ? `data-scheduled-section="${target.scheduledSection}"` : "",
+    target.storageSection ? `data-storage-section="${target.storageSection}"` : "",
+    target.marketSource ? `data-market-source-tab="${target.marketSource}"` : ""
+  ].filter(Boolean).join(" ");
+  const isActive = (target: NavTarget) => activeView === target.view
+    && (!target.configSection || activeConfigSection === target.configSection)
+    && (!target.capabilitySection || activeCapabilitySection === target.capabilitySection)
+    && (!target.scheduledSection || activeScheduledSection === target.scheduledSection)
+    && (!target.storageSection || activeStorageSection === target.storageSection)
+    && (!target.marketSource || marketSource === target.marketSource);
+  const groups: Array<{ title: string; items: Array<{ target: NavTarget; label: string; detail: string; meta: string }> }> = [
+    {
+      title: "运行",
+      items: [
+        { target: { view: "console" }, label: "运行监控", detail: "Bot 状态 / 日志 / 对话", meta: `${snapshot.runningBotIds.length} run` },
+        { target: { view: "scheduled", scheduledSection: "tasks" }, label: "自动化任务", detail: "定时任务配置", meta: `${snapshot.scheduledTaskCount}` },
+        { target: { view: "scheduled", scheduledSection: "runs" }, label: "执行历史", detail: "任务运行记录", meta: `${scheduledRuns.length}` }
+      ]
+    },
+    {
+      title: "接入",
+      items: [
+        { target: { view: "config", configSection: "bots" }, label: "机器人接入", detail: "Bot / OAuth / 命令", meta: `${snapshot.config.bots.length}` },
+        { target: { view: "config", configSection: "model" }, label: "模型内核", detail: "Provider / API Key", meta: `${completeModelProviders(snapshot.config).length}` },
+        { target: { view: "config", configSection: "runtimeModel" }, label: "模型调度", detail: "轮流 / 随机 / 失败切换", meta: snapshot.config.model.strategy?.mode === "random" ? "random" : "round" },
+        { target: { view: "config", configSection: "runtimeAgent" }, label: "Agent 限制", detail: "并发 / 步数 / 审批周期", meta: `${snapshot.config.runtime.maxConcurrentTasks}` },
+        { target: { view: "config", configSection: "browserGovernance" }, label: "浏览器治理", detail: "Workflow Kit / 触发词", meta: snapshot.config.runtime.browserWorkflowGovernance?.enabled === false ? "off" : "on" },
+        { target: { view: "config", configSection: "appearance" }, label: "界面外观", detail: "主题 / 客户端显示", meta: snapshot.config.ui.theme },
+        { target: { view: "config", configSection: "mcp" }, label: "外部工具", detail: "MCP Server 接入", meta: `${snapshot.config.mcpServers.length}` }
+      ]
+    },
+    {
+      title: "能力",
+      items: [
+        { target: { view: "builder" }, label: "能力建设", detail: "创建 / 修改 / 探索", meta: "Beta" },
+        { target: { view: "skills" }, label: "Skill 资产", detail: "本地 / 内置 / Git", meta: `${snapshot.skills.length}` },
+        { target: { view: "config", configSection: "market" }, label: "市场源", detail: "Git 仓库同步", meta: snapshot.config.skillMarket.enabled ? "on" : "off" },
+        { target: { view: "capabilities", capabilitySection: "overview" }, label: "授权总览", detail: "Bot 可用能力", meta: `${snapshot.capabilities.length}` },
+        { target: { view: "capabilities", capabilitySection: "fast-workflows" }, label: "高速工作流", detail: "消息路由 / 模板", meta: `${snapshot.config.fastWorkflows?.filter((item) => item.enabled).length ?? 0}` },
+        { target: { view: "capabilities", capabilitySection: "apps" }, label: "自定义应用", detail: "应用 / 投递 / 后处理", meta: `${snapshot.customApps.length}` },
+        { target: { view: "capabilities", capabilitySection: "suites" }, label: "能力套件", detail: "编排 / 依赖", meta: `${snapshot.suites.length}` }
+      ]
+    },
+    {
+      title: "数据",
+      items: [
+        { target: { view: "storage", storageSection: "sessions" }, label: "会话数据", detail: "上下文 / 浏览器会话", meta: `${storage?.sessions.length ?? 0}` },
+        { target: { view: "storage", storageSection: "cache" }, label: "文件缓存", detail: "附件 / 导出缓存", meta: formatBytes(storage?.cacheBytes ?? 0) },
+        { target: { view: "storage", storageSection: "artifacts" }, label: "应用产物", detail: "运行产物清理", meta: `${storage?.customAppArtifactCount ?? 0}` },
+        { target: { view: "storage", storageSection: "cleanup" }, label: "清理中心", detail: "空间 / 游标 / 过期项", meta: formatBytes(storage?.totalBytes ?? 0) }
+      ]
+    }
+  ];
+  return `<nav class="primary-nav" aria-label="主功能区">
+    ${groups.map((group) => `
+      <div class="nav-group">
+        <span>${escapeHtml(group.title)}</span>
+        ${group.items.map((item) => `
+          <button type="button" class="${isActive(item.target) ? "active" : ""}" ${targetAttr(item.target)}>
+            <strong>${escapeHtml(item.label)}</strong>
+            <small>${escapeHtml(item.detail)}</small>
+            <em>${escapeHtml(item.meta)}</em>
+          </button>
+        `).join("")}
+      </div>
+    `).join("")}
+  </nav>`;
+}
+
 function currentRenderedScrollScope(): string {
   return document.querySelector<HTMLElement>("main")?.dataset.scrollScope ?? renderScrollScope();
 }
 
 function scrollRestoreKey(scope: string, element: Element, selector: string, index: number): string {
+  if (selector === ".primary-nav") return "global:primary-nav";
   const id = element.getAttribute("id");
   if (id) return `${scope}:id:${id}`;
   return `${scope}:${selector}:${index}`;
@@ -371,11 +581,14 @@ function restoreScrollState(state: Map<string, { top: number; left: number }>): 
 
 function render(): void {
   const scrollState = captureScrollState();
+  disposeOfficeAnimation();
   applyTheme(snapshot.config);
   const isConfigured = configured(snapshot.config);
   const enabledBotCount = snapshot.config.bots.filter((bot) => bot.enabled).length;
   const onlineBotCount = snapshot.connectedBotIds.length;
   const botStatus = enabledBotCount > 0 ? `BOTS ${onlineBotCount}/${enabledBotCount} ONLINE` : "NO BOT ENABLED";
+  const viewMeta = viewLabel();
+  const immersiveConsole = activeView === "console" && activeConsoleSection === "bots" && consoleViewMode === "animation";
   app.innerHTML = `
     <div class="window-drag-strip" title="拖动窗口"><span>QUARKFANTOOLS</span></div>
     <aside class="rail">
@@ -386,43 +599,66 @@ function render(): void {
         </span>
       </button>
       <div class="rail-label">LOCAL SKILL AGENT</div>
-      <nav>
-        <button class="${activeView === "console" ? "active" : ""}" data-view="console">运行台</button>
-        <button class="${activeView === "skills" ? "active" : ""}" data-view="skills">技能市场</button>
-        <button class="${activeView === "capabilities" ? "active" : ""}" data-view="capabilities">能力</button>
-        <button class="${activeView === "scheduled" ? "active" : ""}" data-view="scheduled">定时任务</button>
-        <button class="${activeView === "config" ? "active" : ""}" data-view="config">配置</button>
-        <button class="${activeView === "storage" ? "active" : ""}" data-view="storage">存储管理</button>
-      </nav>
+      ${renderPrimaryNav()}
       <div class="rail-foot">
         <div>${statusDot(onlineBotCount > 0)}${botStatus}</div>
         <small>${snapshot.runningBotIds.length} listening / ${snapshot.queuedTasks} queued</small>
         <button class="version-button" id="show-release-notes">VERSION ${escapeHtml(applicationInfo.version)}</button>
       </div>
     </aside>
-    <main data-scroll-scope="${escapeHtml(renderScrollScope())}">
-      <header>
+    <main class="${immersiveConsole ? "immersive-console" : ""}" data-scroll-scope="${escapeHtml(renderScrollScope())}">
+      ${immersiveConsole ? "" : `<header>
         <div>
-          <p class="eyebrow">MACOS / FEISHU / CLAUDE</p>
-          <h1>${activeView === "console" ? "运行控制台" : activeView === "skills" ? "本地技能市场" : activeView === "capabilities" ? "Bot 能力治理" : activeView === "scheduled" ? "定时任务中心" : activeView === "config" ? "机器人与模型配置" : "会话存储管理"}</h1>
+          <p class="eyebrow">${escapeHtml(viewMeta.kicker)}</p>
+          <h1>${escapeHtml(viewMeta.title)}</h1>
+          <p class="page-subtitle">${escapeHtml(viewMeta.description)}</p>
         </div>
         <div class="actions">
+          ${pendingUiActions.size > 0 ? `<span class="app-activity-pill"><i></i>处理中 ${pendingUiActions.size}</span>` : ""}
           ${activeView === "skills" ? `<button class="ghost" id="import-skill" ${pendingAttr("import-skill")}>${actionPending("import-skill") ? "导入中" : "导入 Skill"}</button>` : ""}
-          ${activeView === "capabilities" ? `<button class="ghost" id="import-suite" ${pendingAttr("import-suite")}>${actionPending("import-suite") ? "导入中" : "导入套件"}</button><button class="ghost" id="import-custom-app" ${pendingAttr("import-custom-app")}>${actionPending("import-custom-app") ? "导入中" : "导入自定义应用"}</button>` : ""}
         </div>
-      </header>
-      ${!isConfigured ? `<div class="notice">至少配置一个启用的 IM 机器人，并填写 Claude 兼容模型连接信息。</div>` : ""}
-      ${activeView === "console" ? renderConsole() : activeView === "skills" ? renderSkills() : activeView === "capabilities" ? renderCapabilities() : activeView === "scheduled" ? renderScheduledCenter() : activeView === "config" ? renderConfig() : renderStorage()}
+      </header>`}
+      ${!immersiveConsole && !isConfigured ? `<div class="notice">至少配置一个启用的 IM 机器人，并填写 Claude 兼容模型连接信息。</div>` : ""}
+      ${immersiveConsole ? "" : renderUiFeedback()}
+      ${activeView === "console" ? renderConsole() : activeView === "builder" ? renderBuilder() : activeView === "skills" ? renderSkills() : activeView === "capabilities" ? renderCapabilities() : activeView === "scheduled" ? renderScheduledCenter() : activeView === "config" ? renderConfig() : renderStorage()}
     </main>
     ${showReleaseNotes ? renderReleaseNotes() : ""}
     ${preview ? renderPreview() : ""}
+    ${editingFastWorkflowId ? renderFastWorkflowEditor() : ""}
+    ${showSkillReviewRules ? renderSkillReviewRulesModal() : ""}
+    ${editingModelProviderIndex !== null ? renderModelProviderEditor() : ""}
     ${editingBotId ? renderBotEditor() : ""}
     ${helpTopicKey ? renderHelpModal() : ""}
     ${showManual ? renderManual() : ""}
+    ${localBotChatModalBotId ? renderLocalBotChatModal() : ""}
+    ${activeView === "builder" && lastBuilderDraft ? renderBuilderReviewModal(lastBuilderDraft) : ""}
+    ${renderSystemAssistantLauncher()}
+    ${showSystemAssistant ? renderSystemAssistant() : ""}
   `;
+  bindPrimaryNavEvents();
   bindEvents();
   filterMarketSkills();
   restoreScrollState(scrollState);
+  requestAnimationFrame(() => mountOfficeAnimation());
+  if (showSystemAssistant && shouldScrollSystemAssistantToBottom) {
+    requestAnimationFrame(() => {
+      scrollSystemAssistantToBottom();
+      shouldScrollSystemAssistantToBottom = false;
+    });
+  }
+  if (activeView === "builder" && shouldScrollBuilderToBottom) {
+    requestAnimationFrame(() => {
+      scrollBuilderChatToBottom();
+      shouldScrollBuilderToBottom = false;
+    });
+  }
+  if (localBotChatModalBotId && shouldScrollLocalBotChatToBottom) {
+    requestAnimationFrame(() => {
+      const messages = document.querySelector<HTMLElement>(".local-bot-chat-messages");
+      if (messages) messages.scrollTop = messages.scrollHeight;
+      shouldScrollLocalBotChatToBottom = false;
+    });
+  }
   if (editingBotId) {
     requestAnimationFrame(() => {
       const body = document.querySelector<HTMLElement>(".bot-editor-body");
@@ -431,8 +667,55 @@ function render(): void {
   }
 }
 
+async function navigateFromPrimaryNav(button: HTMLButtonElement): Promise<void> {
+  const nextView = button.dataset.view as ActiveView | undefined;
+  if (!nextView) return;
+  activeView = nextView;
+  if (activeView === "console") activeConsoleSection = "bots";
+  if (button.dataset.configSection) activeConfigSection = button.dataset.configSection as typeof activeConfigSection;
+  if (button.dataset.capabilitySection) activeCapabilitySection = button.dataset.capabilitySection as CapabilitySection;
+  if (button.dataset.scheduledSection) activeScheduledSection = button.dataset.scheduledSection as typeof activeScheduledSection;
+  if (button.dataset.storageSection) activeStorageSection = button.dataset.storageSection as typeof activeStorageSection;
+  if (button.dataset.marketSourceTab) marketSource = normalizeMarketSource(button.dataset.marketSourceTab);
+  try {
+    if (activeView === "builder") {
+      builder = await window.quarkfanTools.builderState();
+      shouldScrollBuilderToBottom = true;
+    }
+    if (activeView === "storage") storage = await window.quarkfanTools.storageStats();
+    if (activeView === "scheduled") scheduledRuns = await window.quarkfanTools.scheduledRuns();
+    if (activeView === "capabilities") {
+      [capabilityAudit, platformDiagnostics] = await Promise.all([
+        window.quarkfanTools.capabilityAudit(),
+        window.quarkfanTools.platformDiagnostics()
+      ]);
+    }
+  } catch (error) {
+    appendLocalLog("error", "切换功能区失败", error instanceof Error ? error.message : String(error));
+  }
+  render();
+}
+
+function bindPrimaryNavEvents(): void {
+  document.querySelectorAll<HTMLButtonElement>(".primary-nav [data-view]").forEach((button) => {
+    button.onclick = (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      void navigateFromPrimaryNav(button);
+    };
+  });
+}
+
+document.addEventListener("click", (event) => {
+  const button = (event.target as Element | null)?.closest<HTMLButtonElement>(".primary-nav [data-view]");
+  if (!button) return;
+  event.preventDefault();
+  event.stopPropagation();
+  void navigateFromPrimaryNav(button);
+}, true);
+
 function skillSourceLabel(source: RuntimeSnapshot["skills"][number]["source"]): string {
-  return source === "local" ? "本地导入" : source === "market" ? "Git 市场" : "应用内置";
+  return source === "local" ? "本地/外部导入" : source === "market" ? "Git 市场" : "应用内置";
 }
 
 function capabilitySourceLabel(source: "local" | "builtin"): string {
@@ -548,6 +831,7 @@ function policyPresetValue(policy: NonNullable<BotConfig["capabilityRefs"]>[numb
 }
 
 function policyFromPreset(preset: string): NonNullable<NonNullable<BotConfig["capabilityRefs"]>[number]["policy"]> {
+  if (preset === "direct") return { allowAgentUse: false, allowCommandUse: true, allowScheduledUse: false, requireOwnerApproval: false };
   if (preset === "approval") return { allowAgentUse: true, allowCommandUse: true, allowScheduledUse: true, requireOwnerApproval: true };
   if (preset === "blocked") return { allowAgentUse: false, allowCommandUse: false, allowScheduledUse: false, requireOwnerApproval: false };
   if (preset === "agent") return { allowAgentUse: true, allowCommandUse: false, allowScheduledUse: false, requireOwnerApproval: false };
@@ -557,6 +841,11 @@ function policyFromPreset(preset: string): NonNullable<NonNullable<BotConfig["ca
 }
 
 function capabilityPolicySelect(bot: BotConfig, kind: "mcp" | "app" | "suite", id: string): string {
+  const directCommand = kind === "app" && snapshot.customApps.some((app) => app.id === id && app.permissions.commandApproval === "direct" && !app.permissions.requiresOwnerApproval);
+  if (directCommand) {
+    const blocked = botCapabilityPolicy(bot, kind, id)?.allowCommandUse === false;
+    return `<span class="capability-policy-control">${helpButton("capabilityPolicy")}<select class="capability-policy-select" data-edit-bot-capability-policy="${kind}:${escapeHtml(id)}" title="该应用由管理员完成写入配置后，命令会直接执行，不进行逐次 Owner 审批；仍可明确禁用运行。"><option value="direct" ${blocked ? "" : "selected"}>命令直接执行</option><option value="blocked" ${blocked ? "selected" : ""}>已授权但禁用运行</option></select></span>`;
+  }
   const value = policyPresetValue(botCapabilityPolicy(bot, kind, id));
   return `<span class="capability-policy-control">${helpButton("capabilityPolicy")}<select class="capability-policy-select" data-edit-bot-capability-policy="${kind}:${escapeHtml(id)}">
     <option value="all" ${value === "all" ? "selected" : ""}>Agent + 命令 + 定时</option>
@@ -689,38 +978,6 @@ function capabilityHealthCounts(): { ok: number; warn: number; error: number } {
     warn: statuses.filter((status) => status === "warn").length,
     error: statuses.filter((status) => status === "error").length
   };
-}
-
-function renderCapabilitySectionNav(counts: {
-  mountedRefs: number;
-  diagnosticIssues: number;
-  mcpCount: number;
-  suiteCount: number;
-  appCount: number;
-  auditCount: number;
-}): string {
-  const items: Array<{ id: CapabilitySection; title: string; meta: string; body: string }> = [
-    { id: "overview", title: "治理总览", meta: `${counts.mountedRefs} refs`, body: "先看 Bot 授权、policy 和整体使用范围。" },
-    { id: "diagnostics", title: "诊断与排障", meta: `${counts.diagnosticIssues} issues`, body: "集中处理 ERROR/WARN、连接器缺口和建设中能力。" },
-    { id: "mcp", title: "MCP 服务", meta: `${counts.mcpCount} configured`, body: "查看工具服务、授权关系、协议探测和 HTTP/SSE 占位。" },
-    { id: "suites", title: "套件与 Workflow", meta: `${counts.suiteCount} suites`, body: "管理角色化能力包、模板、依赖和工作流。" },
-    { id: "apps", title: "自定义应用", meta: `${counts.appCount} apps`, body: "管理 app.json 模板、执行入口、调用面和权限风险。" },
-    { id: "audit", title: "使用审计", meta: `${counts.auditCount} records`, body: "查看命令、定时任务和审批阻断的最近记录。" }
-  ];
-  return `
-    <aside class="capability-nav panel">
-      <div class="panel-title"><span>CAPABILITY MAP</span><small>分层导航</small></div>
-      <div class="capability-nav-list">
-        ${items.map((item) => `
-          <button type="button" class="${activeCapabilitySection === item.id ? "active" : ""}" data-capability-section="${item.id}">
-            <span>${escapeHtml(item.title)}</span>
-            <strong>${escapeHtml(item.meta)}</strong>
-            <small>${escapeHtml(item.body)}</small>
-          </button>
-        `).join("")}
-      </div>
-    </aside>
-  `;
 }
 
 function renderCapabilityGuide(): string {
@@ -867,7 +1124,13 @@ function renderCapabilityMcp(): string {
 function renderCapabilitySuites(): string {
   return `
     <section class="panel market-panel">
-      <div class="panel-title"><span>SUITES</span><small>${snapshot.suites.length} imported</small></div>
+      <div class="panel-title">
+        <span>SUITES</span>
+        <div class="panel-title-actions">
+          <small>${snapshot.suites.length} imported</small>
+          <button class="ghost compact" id="import-suite" ${pendingAttr("import-suite")}>${actionPending("import-suite") ? "导入中" : "导入套件"}</button>
+        </div>
+      </div>
       <div class="capability-note">套件用于把行业或角色相关的 Skill、自定义应用、MCP 和工作流说明组织成一个可挂载能力包。当前支持导入、预览、Bot 挂载授权、版本可信信息、升级和卸载。</div>
       <div class="market-skill-list">
         ${snapshot.suites.map((suite) => {
@@ -898,7 +1161,7 @@ function renderCapabilitySuites(): string {
               ${suite.source === "local" ? `<button type="button" class="danger compact remove-suite" data-suite-id="${escapeHtml(suite.id)}" ${pendingAttr(`remove-suite:${suite.id}`, Boolean(inUseBy))}>${actionPending(`remove-suite:${suite.id}`) ? "卸载中" : "卸载"}</button>` : ""}
             </div>
           </article>`;
-        }).join("") || `<div class="empty">当前没有套件。点击右上角导入包含 suite.json 的目录。</div>`}
+        }).join("") || `<div class="empty">当前没有套件。点击本页顶部按钮导入包含 suite.json 的目录。</div>`}
       </div>
     </section>
   `;
@@ -907,7 +1170,13 @@ function renderCapabilitySuites(): string {
 function renderCapabilityApps(): string {
   return `
     <section class="panel market-panel">
-      <div class="panel-title"><span>CUSTOM APPS</span><small>${snapshot.customApps.length} imported</small></div>
+      <div class="panel-title">
+        <span>CUSTOM APPS</span>
+        <div class="panel-title-actions">
+          <small>${snapshot.customApps.length} imported</small>
+          <button class="ghost compact" id="import-custom-app" ${pendingAttr("import-custom-app")}>${actionPending("import-custom-app") ? "导入中" : "导入自定义应用"}</button>
+        </div>
+      </div>
       <div class="capability-note">自定义应用通过 <code>app.json</code> 导入，进入统一能力目录后仍需在 Bot 编辑器中显式授权。后续命令和定时任务会引用这些 capability，而不是直接执行任意命令。</div>
       <div class="market-skill-list">
         ${snapshot.customApps.map((customApp) => {
@@ -920,6 +1189,7 @@ function renderCapabilityApps(): string {
           ].filter(Boolean).join(" / ") || "未声明调用面";
           const diagnostics = customApp.diagnostics ?? [];
           const worstDiagnostic = diagnostics.some((item) => item.status === "error") ? "error" : diagnostics.some((item) => item.status === "warn") ? "warn" : "ok";
+          const availableUpgrade = customApp.availableUpgrades?.[0];
           const lifecycle = customApp.source === "builtin" ? "内置模板" : customApp.lifecycle?.status === "upgraded" ? "已升级" : customApp.lifecycle?.status === "installed" ? "已安装" : "旧版导入";
           return `
           <article class="market-skill-row" data-preview-custom-app="${escapeHtml(customApp.id)}">
@@ -927,17 +1197,19 @@ function renderCapabilityApps(): string {
             <div>
               <strong>${escapeHtml(customApp.name)}</strong>
               <p>${escapeHtml(customApp.description || "未提供描述")}</p>
-              <small>${escapeHtml(customApp.id)} / v${escapeHtml(customApp.version)} / ${escapeHtml(customApp.entry.type)} / ${escapeHtml(customAppAvailabilityLabel(customApp))} / ${escapeHtml(flags)} / ${escapeHtml(lifecycle)} / ${escapeHtml(inUseBy || "未授权给任何 Bot")}</small>
+              <small>${escapeHtml(customApp.id)} / v${escapeHtml(customApp.version)} / ${escapeHtml(customApp.entry.type)} / ${escapeHtml(customAppAvailabilityLabel(customApp))} / ${escapeHtml(flags)} / ${escapeHtml(lifecycle)}${customApp.lifecycle?.templateOrigin ? ` / 模板 ${escapeHtml(customApp.lifecycle.templateOrigin.id)}@${escapeHtml(customApp.lifecycle.templateOrigin.version)}` : ""} / ${escapeHtml(inUseBy || "未授权给任何 Bot")}</small>
               <small class="diagnostic-line ${escapeHtml(worstDiagnostic)}">${escapeHtml(diagnostics.map((item) => item.message).join("；") || "manifest 校验通过")}</small>
             </div>
             <div class="resource-actions">
+              ${availableUpgrade ? `<span class="source-badge upgrade-available" title="${escapeHtml(availableUpgrade.description)}">可升级</span>` : ""}
               <span class="source-badge ${customApp.source}">${escapeHtml(capabilitySourceLabel(customApp.source))}</span>
-              ${resourceOpenButton("app", customApp.id)}
-              ${customApp.source === "local" ? `<button type="button" class="ghost compact upgrade-custom-app" data-app-id="${escapeHtml(customApp.id)}" ${pendingAttr(`upgrade-custom-app:${customApp.id}`)}>${actionPending(`upgrade-custom-app:${customApp.id}`) ? "升级中" : "升级"}</button>` : ""}
+              ${customApp.source === "builtin" ? `<button type="button" class="primary compact copy-builtin-custom-app" data-template-app-id="${escapeHtml(customApp.id)}">${customApp.id === "template.hotel-checkin" ? "创建签到应用" : "复制并配置"}</button>` : resourceOpenButton("app", customApp.id)}
+              ${availableUpgrade ? `<button type="button" class="primary compact apply-custom-app-upgrade" data-app-id="${escapeHtml(customApp.id)}" data-upgrade-id="${escapeHtml(availableUpgrade.id)}" data-upgrade-title="${escapeHtml(availableUpgrade.title)}" title="${escapeHtml(availableUpgrade.description)}" ${pendingAttr(`apply-custom-app-upgrade:${customApp.id}`)}>${actionPending(`apply-custom-app-upgrade:${customApp.id}`) ? "升级中" : "立即升级"}</button>` : ""}
+              ${customApp.source === "local" ? `<button type="button" class="ghost compact upgrade-custom-app" data-app-id="${escapeHtml(customApp.id)}" ${pendingAttr(`upgrade-custom-app:${customApp.id}`)}>${actionPending(`upgrade-custom-app:${customApp.id}`) ? "升级中" : "从文件升级"}</button>` : ""}
               ${customApp.source === "local" ? `<button type="button" class="danger compact remove-custom-app" data-app-id="${escapeHtml(customApp.id)}" ${pendingAttr(`remove-custom-app:${customApp.id}`, Boolean(inUseBy))}>${actionPending(`remove-custom-app:${customApp.id}`) ? "卸载中" : "卸载"}</button>` : ""}
             </div>
           </article>`;
-        }).join("") || `<div class="empty">当前没有自定义应用。点击右上角导入包含 app.json 的目录。</div>`}
+        }).join("") || `<div class="empty">当前没有自定义应用。点击本页顶部按钮导入包含 app.json 的目录。</div>`}
       </div>
     </section>
   `;
@@ -963,6 +1235,71 @@ function renderCapabilityAudit(): string {
   `;
 }
 
+function renderFastWorkflows(): string {
+  const workflows = snapshot.config.fastWorkflows ?? [];
+  return `<section class="panel market-panel fast-workflows-panel">
+    <div class="panel-title"><span>MESSAGE FAST WORKFLOWS</span><small>${workflows.filter((item) => item.enabled).length} enabled / ${workflows.length} total</small></div>
+    <div class="capability-note">显式 <code>/命令</code> 优先于关键词。相同优先级的多个命中会停止执行并提示用户，不会猜测。模板回复不会进入 Agent；“委派命令”会复用现有命令目标，是否进入内核取决于该命令。</div>
+    <div class="capability-actions"><button type="button" class="ghost" id="add-checkin-fast-workflow">新增签到入口</button><button type="button" class="primary" id="add-fast-workflow">新增高速工作流</button></div>
+    <div class="fast-workflow-list">
+      ${workflows.map((workflow) => {
+        const botNames = workflow.botIds.map((id) => snapshot.config.bots.find((bot) => bot.id === id)?.name || id).join("、") || "未绑定 Bot";
+        const triggers = [...(workflow.triggers.commands ?? []).map((item) => `/${item}`), ...(workflow.triggers.keywords ?? [])].join(" · ") || "未设置触发词";
+        const action = workflow.action.type === "command" ? `委派 /${workflow.action.commandName || "未选择"}` : "模板回复";
+        return `<article class="market-skill-row fast-workflow-list-row">
+          <div class="skill-glyph">${escapeHtml(workflow.name.slice(0, 2).toUpperCase() || "FW")}</div>
+          <div>
+            <strong>${escapeHtml(workflow.name)}</strong>
+            <p>${escapeHtml(triggers)}</p>
+            <small>${escapeHtml(botNames)} / ${escapeHtml(action)} / 优先级 ${workflow.priority}</small>
+          </div>
+          <div class="resource-actions"><span class="source-badge ${workflow.enabled ? "local" : "market"}">${workflow.enabled ? "已启用" : "已停用"}</span><button type="button" class="ghost compact edit-fast-workflow" data-fast-workflow-id="${escapeHtml(workflow.id)}">编辑</button></div>
+        </article>`;
+      }).join("") || `<div class="empty">还没有高速工作流。可从“新增签到入口”开始，先用模板收集图片与房号，再连接受控签到应用。</div>`}
+    </div>
+  </section>`;
+}
+
+function fastWorkflowCommandOptions(selected: string): string {
+  return snapshot.config.bots
+    .flatMap((bot) => (bot.commandBindings ?? []).filter((binding) => binding.enabled).map((binding) => ({
+      value: binding.name,
+      label: `${bot.name} /${binding.name}`
+    })))
+    .filter((item, index, all) => all.findIndex((other) => other.value === item.value) === index)
+    .map((item) => `<option value="${escapeHtml(item.value)}" ${item.value === selected ? "selected" : ""}>${escapeHtml(item.label)}</option>`).join("");
+}
+
+function renderFastWorkflowEditor(): string {
+  const workflow = (snapshot.config.fastWorkflows ?? []).find((item) => item.id === editingFastWorkflowId);
+  if (!workflow) return "";
+  return `<div class="modal-backdrop" id="fast-workflow-editor-backdrop">
+    <section class="release-modal fast-workflow-editor-modal" role="dialog" aria-modal="true" aria-labelledby="fast-workflow-editor-title">
+      <div class="release-modal-header"><div><p class="eyebrow">FAST / ROUTING</p><h2 id="fast-workflow-editor-title">${escapeHtml(workflow.name || "高速工作流")}</h2></div><button type="button" class="ghost" id="close-fast-workflow-editor">关闭</button></div>
+      <div class="fast-workflow-editor-body">
+        <div class="config-callout"><strong>规则会优先于 Agent 匹配</strong><small>显式命令优先于关键词；相同最高优先级的多条规则会停止并提示，不会随机选择。</small></div>
+        <div class="command-binding-row fast-workflow-editor-grid">
+          <label><span>名称</span><input id="fast-workflow-name" value="${escapeHtml(workflow.name)}" /></label>
+          <label><span>稳定 ID</span><input id="fast-workflow-id" value="${escapeHtml(workflow.id)}" /></label>
+          <label><span>状态</span><select id="fast-workflow-enabled"><option value="true" ${workflow.enabled ? "selected" : ""}>启用</option><option value="false" ${!workflow.enabled ? "selected" : ""}>停用</option></select></label>
+          <label><span>优先级</span><input id="fast-workflow-priority" type="number" min="0" max="1000" value="${workflow.priority}" /></label>
+          <label class="command-wide"><span>适用 Bot</span><div class="skill-check-list compact-check-list">${snapshot.config.bots.map((bot) => `<label class="check"><input data-fast-editor-bot type="checkbox" value="${escapeHtml(bot.id)}" ${workflow.botIds.includes(bot.id) ? "checked" : ""}/><span>${escapeHtml(bot.name || bot.id)}</span></label>`).join("") || "<small>请先新增 Bot。</small>"}</div></label>
+          <label><span>命令</span><input id="fast-workflow-commands" value="${escapeHtml((workflow.triggers.commands ?? []).join(", "))}" placeholder="签到, checkin" /></label>
+          <label><span>关键词</span><input id="fast-workflow-keywords" value="${escapeHtml((workflow.triggers.keywords ?? []).join(", "))}" placeholder="签到, 办理入住" /></label>
+          <label><span>触发范围</span><select id="fast-workflow-chat-type"><option value="" ${!workflow.scope?.chatTypes?.length ? "selected" : ""}>所有会话</option><option value="group" ${workflow.scope?.chatTypes?.includes("group") ? "selected" : ""}>仅群聊</option><option value="p2p" ${workflow.scope?.chatTypes?.includes("p2p") ? "selected" : ""}>仅私聊</option></select></label>
+          <label><span>限定 Chat ID</span><input id="fast-workflow-chat-ids" value="${escapeHtml((workflow.scope?.chatIds ?? []).join(", "))}" placeholder="留空表示全部群或私聊" /></label>
+          <label class="check command-wide"><input id="fast-workflow-require-mention" type="checkbox" ${workflow.scope?.requireMention ? "checked" : ""}/><span><strong>必须 @ Bot</strong><small>命令和关键词只在明确艾特后路由。</small></span></label>
+          <label><span>动作</span><select id="fast-workflow-action"><option value="reply" ${workflow.action.type === "reply" ? "selected" : ""}>模板回复（高速）</option><option value="command" ${workflow.action.type === "command" ? "selected" : ""}>委派命令</option></select></label>
+          <label><span>委派命令</span><select id="fast-workflow-command-target"><option value="">选择已启用命令</option>${fastWorkflowCommandOptions(workflow.action.commandName ?? "")}</select></label>
+          <label class="command-wide"><span>模板回复</span><textarea id="fast-workflow-template" rows="4" placeholder="可用变量：{{botName}} {{workflowName}} {{commandArgs}} {{resourceCount}}">${escapeHtml(workflow.action.replyTemplate ?? "")}</textarea></label>
+          <label class="command-wide"><span>说明</span><textarea id="fast-workflow-description" rows="3" placeholder="例如：活动酒店签到入口，后续交由受控签到应用处理">${escapeHtml(workflow.description ?? "")}</textarea></label>
+        </div>
+      </div>
+      <div class="fast-workflow-editor-footer"><button type="button" class="danger" id="delete-fast-workflow">删除</button><div class="form-actions"><button type="button" class="ghost" id="cancel-fast-workflow-editor">取消</button><button type="button" class="primary" id="save-fast-workflow">保存工作流</button></div></div>
+    </section>
+  </div>`;
+}
+
 function renderCapabilities(): string {
   const appCount = snapshot.customApps.length;
   const skillCount = snapshot.skills.length;
@@ -972,14 +1309,75 @@ function renderCapabilities(): string {
   const diagnosticIssues = snapshot.capabilityDiagnostics.filter((item) => item.status !== "ok").length
     + platformDiagnostics.filter((item) => item.status !== "ok").length
     + mcpDiagnostics.filter((item) => item.status !== "ok").length;
-  const sections: Record<CapabilitySection, string> = {
-    overview: renderCapabilityOverview(),
-    diagnostics: renderCapabilityDiagnostics(),
-    mcp: renderCapabilityMcp(),
-    suites: renderCapabilitySuites(),
-    apps: renderCapabilityApps(),
-    audit: renderCapabilityAudit()
-  };
+  if (activeCapabilitySection === "apps") {
+    return `
+      <section class="metrics">
+        <article><span>自定义应用</span><strong>${appCount}</strong></article>
+        <article><span>可命令调用</span><strong>${snapshot.customApps.filter((app) => app.capabilities.commandCallable).length}</strong></article>
+        <article><span>可定时调用</span><strong>${snapshot.customApps.filter((app) => app.capabilities.scheduledCallable).length}</strong></article>
+        <article><span>诊断问题</span><strong>${snapshot.capabilityDiagnostics.filter((item) => item.kind === "app" && item.status !== "ok").length}</strong></article>
+      </section>
+      <section class="capability-content single-page-content">
+        ${renderCapabilityApps()}
+      </section>
+    `;
+  }
+  if (activeCapabilitySection === "fast-workflows") {
+    const workflows = snapshot.config.fastWorkflows ?? [];
+    return `<section class="metrics"><article><span>高速工作流</span><strong>${workflows.length}</strong></article><article><span>已启用</span><strong>${workflows.filter((item) => item.enabled).length}</strong></article><article><span>模板直达</span><strong>${workflows.filter((item) => item.action.type === "reply").length}</strong></article><article><span>命令委派</span><strong>${workflows.filter((item) => item.action.type === "command").length}</strong></article></section><section class="capability-content single-page-content fast-workflows-content">${renderFastWorkflows()}</section>`;
+  }
+  if (activeCapabilitySection === "suites") {
+    return `
+      <section class="metrics">
+        <article><span>能力套件</span><strong>${suiteCount}</strong></article>
+        <article><span>Workflow</span><strong>${snapshot.suites.reduce((count, suite) => count + suite.workflows.length, 0)}</strong></article>
+        <article><span>依赖能力</span><strong>${snapshot.suites.reduce((count, suite) => count + suite.skills.length + suite.apps.length + suite.mcpServers.length, 0)}</strong></article>
+        <article><span>诊断问题</span><strong>${snapshot.capabilityDiagnostics.filter((item) => item.kind === "suite" && item.status !== "ok").length}</strong></article>
+      </section>
+      <section class="capability-content single-page-content">
+        ${renderCapabilitySuites()}
+      </section>
+    `;
+  }
+  if (activeCapabilitySection === "mcp") {
+    return `
+      <section class="metrics">
+        <article><span>MCP 服务</span><strong>${mcpCount}</strong></article>
+        <article><span>stdio</span><strong>${snapshot.config.mcpServers.filter((server) => server.transport === "stdio").length}</strong></article>
+        <article><span>已启用</span><strong>${snapshot.config.mcpServers.filter((server) => server.enabled).length}</strong></article>
+        <article><span>诊断问题</span><strong>${mcpDiagnostics.filter((item) => item.status !== "ok").length}</strong></article>
+      </section>
+      <section class="capability-content single-page-content">
+        ${renderCapabilityMcp()}
+      </section>
+    `;
+  }
+  if (activeCapabilitySection === "diagnostics") {
+    return `
+      <section class="metrics">
+        <article><span>扩展诊断</span><strong>${snapshot.capabilityDiagnostics.length}</strong></article>
+        <article><span>连接器诊断</span><strong>${platformDiagnostics.length}</strong></article>
+        <article><span>MCP 诊断</span><strong>${mcpDiagnostics.length}</strong></article>
+        <article><span>待处理问题</span><strong>${diagnosticIssues}</strong></article>
+      </section>
+      <section class="capability-content single-page-content">
+        ${renderCapabilityDiagnostics()}
+      </section>
+    `;
+  }
+  if (activeCapabilitySection === "audit") {
+    return `
+      <section class="metrics">
+        <article><span>最近审计</span><strong>${capabilityAudit.recent.length}</strong></article>
+        <article><span>审计目标</span><strong>${capabilityAudit.summaries.length}</strong></article>
+        <article><span>失败/阻断</span><strong>${capabilityAudit.recent.filter((record) => record.status === "failed" || record.status === "approval-required" || record.status === "blocked").length}</strong></article>
+        <article><span>Bot 挂载引用</span><strong>${mountedRefs}</strong></article>
+      </section>
+      <section class="capability-content single-page-content">
+        ${renderCapabilityAudit()}
+      </section>
+    `;
+  }
   return `
     <section class="metrics">
       <article><span>能力目录</span><strong>${snapshot.capabilities.length}</strong></article>
@@ -987,18 +1385,8 @@ function renderCapabilities(): string {
       <article><span>自定义应用 / 套件 / MCP</span><strong>${appCount} / ${suiteCount} / ${mcpCount}</strong></article>
       <article><span>Bot 挂载引用</span><strong>${mountedRefs}</strong></article>
     </section>
-    ${pageTabs([
-      { id: "overview", label: "治理总览", meta: `${mountedRefs} refs` },
-      { id: "diagnostics", label: "诊断排障", meta: `${diagnosticIssues} issues` },
-      { id: "mcp", label: "MCP", meta: `${mcpCount}` },
-      { id: "suites", label: "套件/Workflow", meta: `${suiteCount}` },
-      { id: "apps", label: "自定义应用", meta: `${appCount}` },
-      { id: "audit", label: "使用审计", meta: `${capabilityAudit.recent.length}` }
-    ], activeCapabilitySection, "data-capability-section")}
-    <section class="capability-layout">
-      <div class="capability-content">
-        ${sections[activeCapabilitySection]}
-      </div>
+    <section class="capability-content single-page-content">
+      ${renderCapabilityOverview()}
     </section>
   `;
 }
@@ -1024,19 +1412,11 @@ function renderSkills(): string {
       { id: "unused", label: "未授权", meta: `${snapshot.skills.filter((skill) => !snapshot.config.bots.some((bot) => bot.skillNames.includes(skill.name))).length}` }
     ], marketSource, "data-market-source-tab")}
     <section class="panel market-panel">
-      <div class="panel-title"><span>LOCAL SKILL MARKET</span><small>${snapshot.skills.length} available</small></div>
-      <div class="skill-review-rules">
-        <div>
-          <strong>Skill 规则校验</strong>
-          <small>导入本地 Skill 后自动校验；也可在列表中手动触发。规则以自然语言保存，勾选即生效。</small>
-        </div>
-        <div class="skill-review-rule-list">
-          ${reviewRules.map((rule) => `
-            <label class="skill-review-rule">
-              <input type="checkbox" data-skill-review-rule="${escapeHtml(rule.id)}" ${rule.enabled ? "checked" : ""} />
-              <span><strong>${escapeHtml(rule.title)}</strong><small>${escapeHtml(rule.rule)}</small></span>
-            </label>
-          `).join("") || `<div class="empty compact-empty">当前没有 Skill 校验规则。</div>`}
+      <div class="panel-title">
+        <span>LOCAL SKILL MARKET</span>
+        <div class="panel-title-actions">
+          <small>${snapshot.skills.length} available</small>
+          <button type="button" class="ghost compact" id="open-skill-review-rules">规则校验</button>
         </div>
       </div>
       <div class="market-toolbar">
@@ -1078,6 +1458,35 @@ function renderSkills(): string {
   `;
 }
 
+function renderSkillReviewRulesModal(): string {
+  const reviewRules = snapshot.config.runtime.skillReviewRules ?? [];
+  return `<div class="modal-backdrop" id="skill-review-rules-backdrop">
+    <section class="release-modal skill-review-modal" role="dialog" aria-modal="true" aria-labelledby="skill-review-rules-title">
+      <div class="release-modal-header">
+        <div>
+          <p class="eyebrow">SKILL REVIEW</p>
+          <h2 id="skill-review-rules-title">Skill 规则校验</h2>
+        </div>
+        <button class="ghost" id="close-skill-review-rules">关闭</button>
+      </div>
+      <div class="skill-review-rules">
+        <div>
+          <strong>规则开关</strong>
+          <small>导入本地 Skill 后自动校验；列表中也可对单个 Skill 手动触发。规则以自然语言保存，勾选即生效。</small>
+        </div>
+        <div class="skill-review-rule-list">
+          ${reviewRules.map((rule) => `
+            <label class="skill-review-rule">
+              <input type="checkbox" data-skill-review-rule="${escapeHtml(rule.id)}" ${rule.enabled ? "checked" : ""} />
+              <span><strong>${escapeHtml(rule.title)}</strong><small>${escapeHtml(rule.rule)}</small></span>
+            </label>
+          `).join("") || `<div class="empty compact-empty">当前没有 Skill 校验规则。</div>`}
+        </div>
+      </div>
+    </section>
+  </div>`;
+}
+
 function renderPreview(): string {
   return `<div class="modal-backdrop" id="preview-backdrop"><section class="release-modal preview-modal" role="dialog" aria-modal="true">
     <div class="release-modal-header"><h2>${escapeHtml(preview?.title)}</h2><button class="ghost" id="close-preview">关闭</button></div>
@@ -1110,6 +1519,7 @@ function renderCustomAppManifestEditor(value: CustomAppPreview): string {
         </ol>
       </div>
     </section>
+    ${renderHotelCheckinConfiguration(value, canEdit)}
     <section class="manifest-editor-panel">
       <div class="skill-access-heading"><span>回复后处理${helpButton("customAppReplyProcessing")}</span><small>${processing.mode === "summarize" ? "summarize" : "raw"}</small></div>
       <small>这里的配置只作用于当前自定义应用。启用总结时，主进程使用当前模型配置做一次无工具文本总结，不把 API Key 下放给应用脚本。</small>
@@ -1141,6 +1551,43 @@ function renderCustomAppManifestEditor(value: CustomAppPreview): string {
       </details>
     </section>
   </div>`;
+}
+
+function renderHotelCheckinConfiguration(value: CustomAppPreview, canEdit: boolean): string {
+  let manifest: Record<string, unknown>;
+  try {
+    manifest = JSON.parse(value.manifest) as Record<string, unknown>;
+  } catch {
+    return "";
+  }
+  const raw = manifest.hotelCheckin;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return "";
+  const config = raw as Record<string, unknown>;
+  const sheets = config.sheets && typeof config.sheets === "object" && !Array.isArray(config.sheets) ? config.sheets as Record<string, unknown> : {};
+  const registration = sheets.registration && typeof sheets.registration === "object" && !Array.isArray(sheets.registration) ? sheets.registration as Record<string, unknown> : {};
+  const room = sheets.room && typeof sheets.room === "object" && !Array.isArray(sheets.room) ? sheets.room as Record<string, unknown> : {};
+  const fieldValue = (record: Record<string, unknown>, key: string, fallback: string) => String(record[key] ?? fallback);
+  return `<section class="manifest-editor-panel hotel-checkin-config">
+    <div class="skill-access-heading"><span>酒店签到写表配置</span><small>报名 + 分房原子同步</small></div>
+    <small>应用按身份证精确匹配报名人员和床位，检查实际房号冲突后，把报名状态、床位状态和实际房号放入同一个飞书批量事务；任一项失败都会整体回滚。</small>
+    <div class="command-binding-row">
+      <label class="command-wide"><span>电子表格地址或 Token</span><input id="hotel-checkin-spreadsheet" value="${escapeHtml(String(config.spreadsheetToken ?? ""))}" ${canEdit ? "" : "disabled"} /></label>
+      <label><span>写入状态</span><select id="hotel-checkin-write-enabled" ${canEdit ? "" : "disabled"}><option value="false" ${config.writeEnabled === true ? "" : "selected"}>关闭（先核对表头）</option><option value="true" ${config.writeEnabled === true ? "selected" : ""}>开启</option></select></label>
+      <label><span>签到状态值</span><input id="hotel-checkin-status" value="${escapeHtml(String(config.statusValue ?? "已签到"))}" ${canEdit ? "" : "disabled"} /></label>
+      <label><span>报名人员 Sheet ID</span><input id="hotel-checkin-registration-sheet" value="${escapeHtml(fieldValue(registration, "sheetId", "b2db95"))}" ${canEdit ? "" : "disabled"} /></label>
+      <label><span>报名读取范围</span><input id="hotel-checkin-registration-range" value="${escapeHtml(fieldValue(registration, "range", "A2:O80"))}" ${canEdit ? "" : "disabled"} /></label>
+      <label><span>姓名 / 状态列</span><input id="hotel-checkin-registration-name-status" value="${escapeHtml(`${fieldValue(registration, "nameColumn", "A")}, ${fieldValue(registration, "statusColumn", "B")}`)}" ${canEdit ? "" : "disabled"} /></label>
+      <label><span>证件 / 尺码列</span><input id="hotel-checkin-registration-id-size" value="${escapeHtml(`${fieldValue(registration, "idColumn", "G")}, ${fieldValue(registration, "sizeColumn", "O")}`)}" ${canEdit ? "" : "disabled"} /></label>
+      <label><span>分房信息 Sheet ID</span><input id="hotel-checkin-room-sheet" value="${escapeHtml(fieldValue(room, "sheetId", "mODdYl"))}" ${canEdit ? "" : "disabled"} /></label>
+      <label><span>分房读取范围</span><input id="hotel-checkin-room-range" value="${escapeHtml(fieldValue(room, "range", "A1:N50"))}" ${canEdit ? "" : "disabled"} /></label>
+      <label class="command-wide"><span>住客 1 姓名 / 状态 / 证件列</span><input id="hotel-checkin-room-guest-1" value="${escapeHtml(`${fieldValue(room, "guest1NameColumn", "B")}, ${fieldValue(room, "guest1StatusColumn", "C")}, ${fieldValue(room, "guest1IdColumn", "F")}`)}" ${canEdit ? "" : "disabled"} /></label>
+      <label class="command-wide"><span>住客 2 姓名 / 状态 / 证件列</span><input id="hotel-checkin-room-guest-2" value="${escapeHtml(`${fieldValue(room, "guest2NameColumn", "G")}, ${fieldValue(room, "guest2StatusColumn", "H")}, ${fieldValue(room, "guest2IdColumn", "K")}`)}" ${canEdit ? "" : "disabled"} /></label>
+      <label><span>实际房号列</span><input id="hotel-checkin-actual-room" value="${escapeHtml(fieldValue(room, "actualRoomColumn", "N"))}" ${canEdit ? "" : "disabled"} /></label>
+    </div>
+    <div class="form-actions inline-actions">
+      <button type="button" class="primary" id="save-hotel-checkin-config" ${pendingAttr(`save-hotel-checkin-config:${value.app.id}`, !canEdit)}>${actionPending(`save-hotel-checkin-config:${value.app.id}`) ? "保存中" : canEdit ? "保存签到配置" : "复制后配置"}</button>
+    </div>
+  </section>`;
 }
 
 function renderSuiteManifestEditor(value: SuitePreview): string {
@@ -1391,7 +1838,17 @@ function renderManual(): string {
             </ol>
           </section>
           <section>
-            <h3>场景四：定时推送日报</h3>
+            <h3>场景四：配置高速消息路由</h3>
+            <ol>
+              <li>进入左侧“能力 → 高速工作流”，点击“新增高速工作流”，或使用“新增签到入口”创建默认停用的活动签到模板。</li>
+              <li>选择适用 Bot，填写稳定 ID、命令和关键词；不需要的关键词直接删除，关闭“启用”即可立即停止命中。</li>
+              <li>设置优先级和范围。显式 <code>/命令</code> 优先于关键词；两个规则同优先级命中时，机器人会停止并提示使用明确命令。</li>
+              <li>简单确认、帮助和状态查询使用“模板回复（高速）”，不会进入 Agent。需要后续处理时，先在 Bot 编辑弹窗配置并启用目标命令，再选择“委派命令”。</li>
+              <li>涉及身份证、验证码、密码或客户敏感附件时，不要把图片直接发送给外部模型；应通过已审批的本地/企业受控 OCR 和专用应用处理。</li>
+            </ol>
+          </section>
+          <section>
+            <h3>场景五：定时推送日报</h3>
             <ol>
               <li>先确认投递 chat_id，定时任务只会投递到配置的 chat。</li>
               <li>在 Bot 编辑弹窗新增定时任务，选择 interval、daily、weekly 或 5 段 cron。</li>
@@ -1401,7 +1858,7 @@ function renderManual(): string {
             </ol>
           </section>
           <section>
-            <h3>场景五：用套件和 Workflow 固化流程</h3>
+            <h3>场景六：用套件和 Workflow 固化流程</h3>
             <ol>
               <li>准备包含 <code>suite.json</code> 的目录，声明套件 ID、版本、发布者、可信标记、依赖能力和 workflows。</li>
               <li>在“能力”页导入套件，先看 manifest 诊断和缺失依赖。</li>
@@ -1511,6 +1968,7 @@ function renderManual(): string {
             <h3>运行台</h3>
             <p>运行台默认直接展示 Bot 列表、在线 Bot、可用 Skills、运行中任务和排队任务。每个 Bot 行都有“日志”和“对话”按钮，点击后进入该 Bot 的专属日志页或飞书对话列表页，页面标题会显示机器人名称。</p>
             <p>“对话”入口需要先在 Bot 编辑弹窗的“能力”分组显式授权“飞书对话列表诊断”。授权后，运行台会用该 Bot 的 bot 身份获取飞书群聊和私聊列表；选中对话后只按 <code>chat_id</code> 关联本机已有会话记录，不会额外拉取远端消息正文。群聊可按发送者分组，也可合并为时间线。</p>
+            <p>运行台、日志、对话、存储和手册等页面会随运行状态自动刷新，应用会尽量保留当前页面或列表的滚动位置；主动切换页面、切换 Bot 或进入新的详情页时，会按新的上下文重新展示。</p>
             <p>收到 IM 消息后，应用会尽量给原消息添加处理中标记；平台不支持时会静默跳过。处理完成后回复结果。多人同时提问时，超出并发上限的任务会排队。</p>
             <p>如果某个群成员 @ 飞书机器人后只看到平台提示“需要机器人主人的允许”，且运行台没有“收到飞书消息”，说明消息未到达 QuarkfanTools，本地监听和模型不会参与处理。请检查飞书应用是否已发布，且可用范围包含该群成员或所在组织。</p>
           </section>
@@ -1609,50 +2067,16 @@ function filteredCacheEntries(): StorageStats["cacheEntries"] {
 function renderStorage(): string {
   const visibleRuns = filteredScheduledRuns();
   const visibleCacheEntries = filteredCacheEntries();
-  return `
-    <section class="metrics">
-      <article><span>总存储占用</span><strong>${formatBytes(storage.totalBytes)}</strong></article>
-      <article><span>会话数据</span><strong>${formatBytes(storage.conversationBytes)}</strong></article>
-      <article><span>文件缓存</span><strong>${formatBytes(storage.cacheBytes)}</strong></article>
-      <article><span>补处理 Beta 游标 / 应用产物</span><strong>${formatBytes(storage.messageCursorBytes)} / ${formatBytes(storage.customAppArtifactBytes)}</strong></article>
-    </section>
-    ${pageTabs([
-      { id: "cleanup", label: "清理动作", meta: "会话/缓存/产物" },
-      { id: "sessions", label: "会话", meta: `${storage.sessions.length} 个` },
-      { id: "cache", label: "文件缓存", meta: `${storage.cacheEntries.length} 条` },
-      { id: "artifacts", label: "应用产物", meta: `${storage.customAppArtifactCount} 个` },
-      { id: "runs", label: "定时历史", meta: `${scheduledRuns.length} 条` }
-    ], activeStorageSection, "data-storage-section")}
-    <section class="storage-grid page-tab-panel ${activeStorageSection === "cleanup" ? "active" : ""}">
-      <div class="panel storage-card">
-        <div class="panel-title"><span>EXPIRED SESSION CLEANUP</span><small>24 小时无活动</small></div>
-        <p>清理已过期会话的独立 workspace、消息附件和 Claude 会话记录。不会删除机器人配置、飞书授权或用户导入的 Skills。</p>
-        <button class="ghost" id="clear-expired" ${pendingAttr("clear-expired", storage.expiredSessionCount === 0)}>${actionPending("clear-expired") ? "清理中" : `清理 ${storage.expiredSessionCount} 个过期会话`}</button>
-      </div>
-      <div class="panel storage-card">
-        <div class="panel-title"><span>FILE CACHE</span><small>${formatBytes(storage.cacheBytes)}</small></div>
-        <p>清理应用级内容哈希缓存。缓存用于复用飞书下载的大文件和 Agent 生成文件；清理后不会删除会话记录，但后续需要时会重新下载或生成。</p>
-        <div class="form-actions inline-actions"><button class="ghost" id="repair-file-cache" ${pendingAttr("repair-file-cache", storage.cacheBytes === 0)}>${actionPending("repair-file-cache") ? "校验中" : "校验缓存索引"}</button><button class="ghost" id="clear-file-cache" ${pendingAttr("clear-file-cache", storage.cacheBytes === 0)}>${actionPending("clear-file-cache") ? "清理中" : "清理文件缓存"}</button></div>
-      </div>
-      <div class="panel storage-card">
-        <div class="panel-title"><span>BACKFILL CURSORS</span><small>${formatBytes(storage.messageCursorBytes)}</small></div>
-        <p>历史补处理 Beta 游标记录每个 Bot 最后看到的飞书 chat 消息位置。清理后不会删除会话或缓存，但断网恢复补处理会失去起点，需要重新收到消息后再建立游标。</p>
-        <button class="ghost" id="clear-message-cursors" ${pendingAttr("clear-message-cursors", storage.messageCursorBytes === 0)}>${actionPending("clear-message-cursors") ? "清理中" : "清理补处理 Beta 游标"}</button>
-      </div>
-      <div class="panel storage-card">
-        <div class="panel-title"><span>CUSTOM APP ARTIFACTS</span><small>${storage.customAppArtifactCount} workspaces</small></div>
-        <p>清理自定义应用运行产物，例如微信读取流程生成的窗口截图和临时识别文件。清理不会删除本地自定义应用、内置模板、Bot 配置或能力授权。</p>
-        <div class="form-actions inline-actions"><button class="ghost" id="clear-expired-custom-app-artifacts" ${pendingAttr("clear-expired-custom-app-artifacts", storage.expiredCustomAppArtifactCount === 0)}>${actionPending("clear-expired-custom-app-artifacts") ? "清理中" : `清理 ${storage.expiredCustomAppArtifactCount} 个过期产物`}</button><button class="ghost" id="clear-custom-app-artifacts" ${pendingAttr("clear-custom-app-artifacts", storage.customAppArtifactCount === 0)}>${actionPending("clear-custom-app-artifacts") ? "清理中" : "清理全部应用产物"}</button></div>
-      </div>
-      <div class="panel storage-card danger-zone">
-        <div class="panel-title"><span>ALL SESSION DATA</span><small>不可恢复</small></div>
-        <p>清理全部会话上下文、workspace 和已下载消息附件。文件缓存需单独清理；机器人配置、飞书授权与用户 Skills 会保留。</p>
-        <button class="danger" id="clear-all-storage" ${pendingAttr("clear-all-storage")}>${actionPending("clear-all-storage") ? "清理中" : "清理全部会话数据"}</button>
-      </div>
-    </section>
-    <section class="page-tab-panel ${activeStorageSection === "sessions" ? "active" : ""}">
-      <div class="panel storage-card session-selector">
-        <div class="panel-title"><span>SELECT SESSION CLEANUP</span><small>${storage.sessions.length} sessions</small></div>
+  if (activeStorageSection === "sessions") {
+    return `
+      <section class="metrics">
+        <article><span>会话数据</span><strong>${formatBytes(storage.conversationBytes)}</strong></article>
+        <article><span>会话数量</span><strong>${storage.sessions.length}</strong></article>
+        <article><span>过期会话</span><strong>${storage.expiredSessionCount}</strong></article>
+        <article><span>总占用</span><strong>${formatBytes(storage.totalBytes)}</strong></article>
+      </section>
+      <section class="panel scheduled-runs-panel">
+        <div class="panel-title"><span>SESSION DATA</span><small>${storage.sessions.length} sessions</small></div>
         <div class="run-history-toolbar">
           <button type="button" class="ghost compact" id="select-visible-sessions" ${storage.sessions.length === 0 ? "disabled" : ""}>全选当前列表</button>
           <button class="ghost compact" id="clear-selected" ${pendingAttr("clear-selected", storage.sessions.length === 0)}>${actionPending("clear-selected") ? "清理中" : "清理所选会话"}</button>
@@ -1665,59 +2089,140 @@ function renderStorage(): string {
               <button class="ghost session-view" data-id="${escapeHtml(session.id)}">查看</button>
             </div>`).join("") || `<div class="empty">当前没有连续会话存储。</div>`}
         </div>
+      </section>
+    `;
+  }
+  if (activeStorageSection === "cache") {
+    return `
+      <section class="metrics">
+        <article><span>文件缓存</span><strong>${formatBytes(storage.cacheBytes)}</strong></article>
+        <article><span>索引条目</span><strong>${storage.cacheEntries.length}</strong></article>
+        <article><span>当前筛选</span><strong>${visibleCacheEntries.length}</strong></article>
+        <article><span>总占用</span><strong>${formatBytes(storage.totalBytes)}</strong></article>
+      </section>
+      <section class="panel scheduled-runs-panel">
+        <div class="panel-title"><span>FILE CACHE INDEX</span><small>${visibleCacheEntries.length} / ${storage.cacheEntries.length} entries</small></div>
+        <div class="run-history-toolbar">
+          <select id="cache-bot-filter">
+            <option value="all" ${cacheBotFilter === "all" ? "selected" : ""}>全部 Bot</option>
+            ${snapshot.config.bots.map((bot) => `<option value="${escapeHtml(bot.id)}" ${cacheBotFilter === bot.id ? "selected" : ""}>${escapeHtml(bot.name || bot.id)}</option>`).join("")}
+          </select>
+          <select id="cache-source-filter">
+            <option value="all" ${cacheSourceFilter === "all" ? "selected" : ""}>全部来源</option>
+            <option value="lark-message-resource" ${cacheSourceFilter === "lark-message-resource" ? "selected" : ""}>消息附件</option>
+            <option value="lark-drive-file" ${cacheSourceFilter === "lark-drive-file" ? "selected" : ""}>云盘文件</option>
+            <option value="lark-drive-export" ${cacheSourceFilter === "lark-drive-export" ? "selected" : ""}>云文档导出</option>
+          </select>
+          <button type="button" class="ghost compact" id="select-visible-cache-entries" ${visibleCacheEntries.length === 0 ? "disabled" : ""}>全选当前列表</button>
+          <button type="button" class="danger compact" id="clear-selected-cache-entries" ${pendingAttr("clear-selected-cache-entries", visibleCacheEntries.length === 0)}>${actionPending("clear-selected-cache-entries") ? "删除中" : "删除所选缓存"}</button>
+        </div>
+        <div class="run-history-list cache-entry-list">
+          ${visibleCacheEntries.map((entry) => `
+            <article class="run-history-row cache-entry-row selectable-cache-entry-row">
+              <input type="checkbox" data-cache-entry-key="${escapeHtml(entry.cacheKey)}" aria-label="选择文件缓存 ${escapeHtml(entry.fileName)}" />
+              <div class="run-status cache">${escapeHtml(cacheSourceShortLabel(entry.sourceType))}</div>
+              <div>
+                <strong>${escapeHtml(entry.fileName)}</strong>
+                <p>${escapeHtml(cacheSourceLabel(entry.sourceType))} / ${formatBytes(entry.bytes)} / ${escapeHtml(entry.botIds.map((botId) => snapshot.config.bots.find((bot) => bot.id === botId)?.name || botId).join("、") || "未关联 Bot")}</p>
+                <small>${escapeHtml(entry.label)}${entry.freshnessKey ? ` / ${escapeHtml(entry.freshnessKey)}` : ""}${entry.cachedAt ? ` / cached ${escapeHtml(new Date(entry.cachedAt).toLocaleDateString())}` : ""}</small>
+                <small class="diagnostic-line ${escapeHtml(entry.freshness.status)}">${escapeHtml(cacheFreshnessLabel(entry.freshness))}</small>
+              </div>
+              <button type="button" class="danger compact remove-cache-entry" data-cache-key="${escapeHtml(entry.cacheKey)}" ${pendingAttr(`remove-cache-entry:${entry.cacheKey}`)}>${actionPending(`remove-cache-entry:${entry.cacheKey}`) ? "删除中" : "删除缓存"}</button>
+            </article>`).join("") || `<div class="empty">${storage.cacheEntries.length === 0 ? "当前没有可展示的文件缓存索引。消息附件或受控文件 helper 命中后会在这里出现。" : "当前筛选条件下没有缓存索引。"}</div>`}
+        </div>
+      </section>
+    `;
+  }
+  if (activeStorageSection === "artifacts") {
+    return `
+      <section class="metrics">
+        <article><span>应用产物</span><strong>${formatBytes(storage.customAppArtifactBytes)}</strong></article>
+        <article><span>工作区</span><strong>${storage.customAppArtifactCount}</strong></article>
+        <article><span>过期</span><strong>${storage.expiredCustomAppArtifactCount}</strong></article>
+        <article><span>总占用</span><strong>${formatBytes(storage.totalBytes)}</strong></article>
+      </section>
+      <section class="panel scheduled-runs-panel">
+        <div class="panel-title"><span>CUSTOM APP ARTIFACT INDEX</span><small>${storage.customAppArtifactCount} app workspaces</small></div>
+        <div class="run-history-toolbar">
+          <button type="button" class="ghost compact" id="select-visible-custom-app-artifacts" ${storage.customAppArtifactCount === 0 ? "disabled" : ""}>全选当前列表</button>
+          <button type="button" class="danger compact" id="clear-selected-custom-app-artifacts" ${pendingAttr("clear-selected-custom-app-artifacts", storage.customAppArtifactCount === 0)}>${actionPending("clear-selected-custom-app-artifacts") ? "清理中" : "清理所选产物"}</button>
+        </div>
+        <div class="run-history-list cache-entry-list">
+          ${storage.customAppArtifacts.slice(0, 50).map((entry) => `
+            <article class="run-history-row cache-entry-row selectable-cache-entry-row">
+              <input type="checkbox" data-custom-app-artifact-id="${escapeHtml(entry.id)}" aria-label="选择应用产物 ${escapeHtml(entry.appId)}" />
+              <div class="run-status cache">${entry.expired ? "EXPIRED" : "APP"}</div>
+              <div>
+                <strong>${escapeHtml(entry.appId)}</strong>
+                <p>${escapeHtml(snapshot.config.bots.find((bot) => bot.id === entry.botId)?.name || entry.botId)} / ${escapeHtml(entry.conversationKey)} / ${formatBytes(entry.bytes)} / ${entry.fileCount} files</p>
+                <small>${entry.updatedAt ? `updated ${escapeHtml(new Date(entry.updatedAt).toLocaleString())}` : "unknown update time"}${entry.expired ? " / 已过期" : ""}</small>
+              </div>
+            </article>`).join("") || `<div class="empty">当前没有自定义应用运行产物。微信截图和自定义应用临时文件会在执行后显示在这里。</div>`}
+        </div>
+      </section>
+    `;
+  }
+  if (activeStorageSection === "runs") {
+    return `
+      <section class="metrics">
+        <article><span>定时历史</span><strong>${scheduledRuns.length}</strong></article>
+        <article><span>当前筛选</span><strong>${visibleRuns.length}</strong></article>
+        <article><span>失败</span><strong>${scheduledRuns.filter((run) => run.status === "failed").length}</strong></article>
+        <article><span>总占用</span><strong>${formatBytes(storage.totalBytes)}</strong></article>
+      </section>
+      ${renderScheduledRunHistory(visibleRuns)}
+    `;
+  }
+  return `
+    <section class="metrics">
+      <article><span>总存储占用</span><strong>${formatBytes(storage.totalBytes)}</strong></article>
+      <article><span>会话数据</span><strong>${formatBytes(storage.conversationBytes)}</strong></article>
+      <article><span>文件缓存</span><strong>${formatBytes(storage.cacheBytes)}</strong></article>
+      <article><span>补处理 Beta 游标 / 应用产物</span><strong>${formatBytes(storage.messageCursorBytes)} / ${formatBytes(storage.customAppArtifactBytes)}</strong></article>
+    </section>
+    <section class="storage-grid">
+      <div class="panel storage-card">
+        <div class="panel-title storage-card-head">
+          <span>EXPIRED SESSION CLEANUP</span>
+          <div class="storage-card-actions">
+            <small>24 小时无活动</small>
+            <button class="ghost compact" id="clear-expired" ${pendingAttr("clear-expired", storage.expiredSessionCount === 0)}>${actionPending("clear-expired") ? "清理中" : `清理 ${storage.expiredSessionCount} 个过期会话`}</button>
+          </div>
+        </div>
+        <p>清理已过期会话的独立 workspace、消息附件和 Claude 会话记录。不会删除机器人配置、飞书授权或用户导入的 Skills。</p>
+      </div>
+      <div class="panel storage-card">
+        <div class="panel-title storage-card-head">
+          <span>BACKFILL CURSORS</span>
+          <div class="storage-card-actions">
+            <small>${formatBytes(storage.messageCursorBytes)}</small>
+            <button class="ghost compact" id="clear-message-cursors" ${pendingAttr("clear-message-cursors", storage.messageCursorBytes === 0)}>${actionPending("clear-message-cursors") ? "清理中" : "清理补处理 Beta 游标"}</button>
+          </div>
+        </div>
+        <p>历史补处理 Beta 游标记录每个 Bot 最后看到的飞书 chat 消息位置。清理后不会删除会话或缓存，但断网恢复补处理会失去起点，需要重新收到消息后再建立游标。</p>
+      </div>
+      <div class="panel storage-card">
+        <div class="panel-title storage-card-head">
+          <span>CUSTOM APP ARTIFACTS</span>
+          <div class="storage-card-actions">
+            <small>${storage.customAppArtifactCount} workspaces</small>
+            <button class="ghost compact" id="clear-expired-custom-app-artifacts" ${pendingAttr("clear-expired-custom-app-artifacts", storage.expiredCustomAppArtifactCount === 0)}>${actionPending("clear-expired-custom-app-artifacts") ? "清理中" : `清理 ${storage.expiredCustomAppArtifactCount} 个过期产物`}</button>
+            <button class="ghost compact" id="clear-custom-app-artifacts" ${pendingAttr("clear-custom-app-artifacts", storage.customAppArtifactCount === 0)}>${actionPending("clear-custom-app-artifacts") ? "清理中" : "清理全部应用产物"}</button>
+          </div>
+        </div>
+        <p>清理自定义应用运行产物，例如微信读取流程生成的窗口截图和临时识别文件。清理不会删除本地自定义应用、内置模板、Bot 配置或能力授权。</p>
+      </div>
+      <div class="panel storage-card danger-zone">
+        <div class="panel-title storage-card-head">
+          <span>ALL SESSION DATA</span>
+          <div class="storage-card-actions">
+            <small>不可恢复</small>
+            <button class="danger compact" id="clear-all-storage" ${pendingAttr("clear-all-storage")}>${actionPending("clear-all-storage") ? "清理中" : "清理全部会话数据"}</button>
+          </div>
+        </div>
+        <p>清理全部会话上下文、workspace 和已下载消息附件。文件缓存需单独清理；机器人配置、飞书授权与用户 Skills 会保留。</p>
       </div>
     </section>
-    <section class="panel scheduled-runs-panel page-tab-panel ${activeStorageSection === "artifacts" ? "active" : ""}">
-      <div class="panel-title"><span>CUSTOM APP ARTIFACT INDEX</span><small>${storage.customAppArtifactCount} app workspaces</small></div>
-      <div class="run-history-toolbar">
-        <button type="button" class="ghost compact" id="select-visible-custom-app-artifacts" ${storage.customAppArtifactCount === 0 ? "disabled" : ""}>全选当前列表</button>
-        <button type="button" class="danger compact" id="clear-selected-custom-app-artifacts" ${pendingAttr("clear-selected-custom-app-artifacts", storage.customAppArtifactCount === 0)}>${actionPending("clear-selected-custom-app-artifacts") ? "清理中" : "清理所选产物"}</button>
-      </div>
-      <div class="run-history-list cache-entry-list">
-        ${storage.customAppArtifacts.slice(0, 50).map((entry) => `
-          <article class="run-history-row cache-entry-row selectable-cache-entry-row">
-            <input type="checkbox" data-custom-app-artifact-id="${escapeHtml(entry.id)}" aria-label="选择应用产物 ${escapeHtml(entry.appId)}" />
-            <div class="run-status cache">${entry.expired ? "EXPIRED" : "APP"}</div>
-            <div>
-              <strong>${escapeHtml(entry.appId)}</strong>
-              <p>${escapeHtml(snapshot.config.bots.find((bot) => bot.id === entry.botId)?.name || entry.botId)} / ${escapeHtml(entry.conversationKey)} / ${formatBytes(entry.bytes)} / ${entry.fileCount} files</p>
-              <small>${entry.updatedAt ? `updated ${escapeHtml(new Date(entry.updatedAt).toLocaleString())}` : "unknown update time"}${entry.expired ? " / 已过期" : ""}</small>
-            </div>
-          </article>`).join("") || `<div class="empty">当前没有自定义应用运行产物。微信截图和自定义应用临时文件会在执行后显示在这里。</div>`}
-      </div>
-    </section>
-    <section class="panel scheduled-runs-panel page-tab-panel ${activeStorageSection === "cache" ? "active" : ""}">
-      <div class="panel-title"><span>FILE CACHE INDEX</span><small>${visibleCacheEntries.length} / ${storage.cacheEntries.length} entries</small></div>
-      <div class="run-history-toolbar">
-        <select id="cache-bot-filter">
-          <option value="all" ${cacheBotFilter === "all" ? "selected" : ""}>全部 Bot</option>
-          ${snapshot.config.bots.map((bot) => `<option value="${escapeHtml(bot.id)}" ${cacheBotFilter === bot.id ? "selected" : ""}>${escapeHtml(bot.name || bot.id)}</option>`).join("")}
-        </select>
-        <select id="cache-source-filter">
-          <option value="all" ${cacheSourceFilter === "all" ? "selected" : ""}>全部来源</option>
-          <option value="lark-message-resource" ${cacheSourceFilter === "lark-message-resource" ? "selected" : ""}>消息附件</option>
-          <option value="lark-drive-file" ${cacheSourceFilter === "lark-drive-file" ? "selected" : ""}>云盘文件</option>
-          <option value="lark-drive-export" ${cacheSourceFilter === "lark-drive-export" ? "selected" : ""}>云文档导出</option>
-        </select>
-        <button type="button" class="ghost compact" id="select-visible-cache-entries" ${visibleCacheEntries.length === 0 ? "disabled" : ""}>全选当前列表</button>
-        <button type="button" class="danger compact" id="clear-selected-cache-entries" ${pendingAttr("clear-selected-cache-entries", visibleCacheEntries.length === 0)}>${actionPending("clear-selected-cache-entries") ? "删除中" : "删除所选缓存"}</button>
-      </div>
-      <div class="run-history-list cache-entry-list">
-        ${visibleCacheEntries.map((entry) => `
-          <article class="run-history-row cache-entry-row selectable-cache-entry-row">
-            <input type="checkbox" data-cache-entry-key="${escapeHtml(entry.cacheKey)}" aria-label="选择文件缓存 ${escapeHtml(entry.fileName)}" />
-            <div class="run-status cache">${escapeHtml(cacheSourceShortLabel(entry.sourceType))}</div>
-            <div>
-              <strong>${escapeHtml(entry.fileName)}</strong>
-              <p>${escapeHtml(cacheSourceLabel(entry.sourceType))} / ${formatBytes(entry.bytes)} / ${escapeHtml(entry.botIds.map((botId) => snapshot.config.bots.find((bot) => bot.id === botId)?.name || botId).join("、") || "未关联 Bot")}</p>
-              <small>${escapeHtml(entry.label)}${entry.freshnessKey ? ` / ${escapeHtml(entry.freshnessKey)}` : ""}${entry.cachedAt ? ` / cached ${escapeHtml(new Date(entry.cachedAt).toLocaleDateString())}` : ""}</small>
-              <small class="diagnostic-line ${escapeHtml(entry.freshness.status)}">${escapeHtml(cacheFreshnessLabel(entry.freshness))}</small>
-            </div>
-            <button type="button" class="danger compact remove-cache-entry" data-cache-key="${escapeHtml(entry.cacheKey)}" ${pendingAttr(`remove-cache-entry:${entry.cacheKey}`)}>${actionPending(`remove-cache-entry:${entry.cacheKey}`) ? "删除中" : "删除缓存"}</button>
-          </article>`).join("") || `<div class="empty">${storage.cacheEntries.length === 0 ? "当前没有可展示的文件缓存索引。消息附件或受控文件 helper 命中后会在这里出现。" : "当前筛选条件下没有缓存索引。"}</div>`}
-      </div>
-    </section>
-    <div class="page-tab-panel ${activeStorageSection === "runs" ? "active" : ""}">${renderScheduledRunHistory(visibleRuns)}</div>
   `;
 }
 
@@ -1758,6 +2263,17 @@ function renderScheduledCenter(): string {
   const enabled = tasks.filter((item) => item.task.enabled).length;
   const paused = tasks.filter((item) => item.task.pausedReason).length;
   const activeScheduledTasks = snapshot.activeScheduledTasks ?? [];
+  if (activeScheduledSection === "runs") {
+    return `
+      <section class="metrics">
+        <article><span>最近运行</span><strong>${scheduledRuns.length}</strong></article>
+        <article><span>成功</span><strong>${scheduledRuns.filter((run) => run.status === "success").length}</strong></article>
+        <article><span>失败</span><strong>${scheduledRuns.filter((run) => run.status === "failed").length}</strong></article>
+        <article><span>跳过</span><strong>${scheduledRuns.filter((run) => run.status === "skipped").length}</strong></article>
+      </section>
+      ${renderScheduledRunHistory()}
+    `;
+  }
   return `
     <section class="metrics">
       <article><span>定时任务</span><strong>${tasks.length}</strong></article>
@@ -1765,30 +2281,20 @@ function renderScheduledCenter(): string {
       <article><span>正在执行中</span><strong>${activeScheduledTasks.length}</strong></article>
       <article><span>暂停</span><strong>${paused}</strong></article>
     </section>
-    ${pageTabs([
-      { id: "tasks", label: "任务列表", meta: `${tasks.length} 个` },
-      { id: "runs", label: "运行历史", meta: `${scheduledRuns.length} 条` }
-    ], activeScheduledSection, "data-scheduled-section")}
-    <section class="panel scheduled-runs-panel page-tab-panel ${activeScheduledSection === "tasks" ? "active" : ""}">
+    <section class="panel scheduled-runs-panel">
       <div class="panel-title"><span>SCHEDULED TASKS</span><small>${enabled} enabled</small></div>
-      <div class="active-scheduled-list">
-        <strong>正在执行中</strong>
-        ${activeScheduledTasks.length > 0 ? activeScheduledTasks.map((run) => `
-          <div class="active-scheduled-row">
-            <span>${escapeHtml(run.taskName)}</span>
-            <small>${escapeHtml(run.botName)} / ${run.trigger === "manual" ? "手动触发" : "计划触发"} / ${escapeHtml(new Date(run.startedAt).toLocaleString())}</small>
-          </div>`).join("") : `<small>当前没有正在执行的定时任务。</small>`}
-      </div>
       <div class="scheduled-task-list">
         ${tasks.map(({ bot, task }, index) => {
-          const running = activeScheduledTasks.some((run) => run.botId === bot.id && run.taskId === task.id);
+          const activeRun = activeScheduledTasks.find((run) => run.botId === bot.id && run.taskId === task.id);
+          const running = Boolean(activeRun);
           const pending = actionPending(`scheduled-run:${bot.id}:${task.id}`);
           return `
-          <article class="scheduled-task-list-row">
+          <article class="scheduled-task-list-row ${running || pending ? "is-running" : ""}">
             <div>
-              <strong>${escapeHtml(task.name)}</strong>
+              <strong>${escapeHtml(task.name)}${running || pending ? `<span class="task-running-badge">执行中</span>` : ""}</strong>
               <small>${escapeHtml(bot.name || bot.id)} / ${task.enabled ? "启用" : "停用"} / ${escapeHtml(scheduledTaskScheduleText(task))} / ${escapeHtml(scheduledTaskTargetText(task))}</small>
               <small>投递：${escapeHtml(task.delivery.chatId || "未配置")} / 下次：${escapeHtml(task.nextRunAt ? new Date(task.nextRunAt).toLocaleString() : "未计划")} / 上次：${escapeHtml(task.lastStatus ? runStatusLabel(task.lastStatus) : "未运行")}</small>
+              ${activeRun ? `<small class="task-running-line">${activeRun.trigger === "manual" ? "手动触发" : "计划触发"} / ${escapeHtml(new Date(activeRun.startedAt).toLocaleString())}</small>` : ""}
               ${(task.failureCount ?? 0) > 0 || task.retryAt || task.pausedReason ? `<small>治理：失败 ${escapeHtml(String(task.failureCount ?? 0))} 次${task.retryAt ? ` / 重试 ${escapeHtml(new Date(task.retryAt).toLocaleString())}` : ""}${task.pausedReason ? ` / 暂停：${escapeHtml(task.pausedReason)}` : ""}</small>` : ""}
             </div>
             <div class="scheduled-task-list-actions">
@@ -1800,7 +2306,6 @@ function renderScheduledCenter(): string {
         }).join("") || `<div class="empty">当前没有定时任务。进入配置页打开 Bot 后可以新增。</div>`}
       </div>
     </section>
-    <div class="page-tab-panel ${activeScheduledSection === "runs" ? "active" : ""}">${renderScheduledRunHistory()}</div>
   `;
 }
 
@@ -1829,6 +2334,10 @@ function larkChatTypeLabel(type: LarkChatListItem["type"]): string {
 
 function larkChatSessionKey(botId: string, chatId: string): string {
   return `${botId}:${chatId}`;
+}
+
+function localBotChatSessionKey(botId: string): string {
+  return `${botId}:local:direct`;
 }
 
 function sessionSenderLabel(conversationKey: string): string {
@@ -1959,12 +2468,2198 @@ function renderLarkChatPanel(selectedBot: BotConfig | undefined): string {
     </div>`;
 }
 
+function renderLocalBotChatPanel(selectedBot: BotConfig | undefined): string {
+  if (!selectedBot) return `<div class="empty">请先配置机器人。</div>`;
+  const key = localBotChatSessionKey(selectedBot.id);
+  const details = localBotChatSessionDetails[key] ?? [];
+  const events = details.flatMap(sessionEvents).sort((a, b) => Date.parse(a.time) - Date.parse(b.time));
+  const disabled = actionPending(`local-bot-chat:${selectedBot.id}`);
+  return `
+    <div class="local-bot-chat-console">
+      <div class="session-meta">
+        <span><strong>Bot</strong>${escapeHtml(selectedBot.name)}</span>
+        <span><strong>通道</strong>本地直聊</span>
+        <span><strong>会话键</strong>local:direct</span>
+        <span><strong>历史轮次</strong>${details.reduce((sum, detail) => sum + detail.transcript.length, 0)}</span>
+      </div>
+      <div class="local-bot-chat-messages">
+        ${events.map(renderChatEvent).join("") || `<div class="empty">还没有本地直聊记录。可以输入问题，也可以附加图片、PDF、Office、CSV 或文本文件，让该 Bot 按真实消息资源链路处理。</div>`}
+      </div>
+      <form class="local-bot-chat-form">
+        <div class="local-bot-chat-attachments">
+          ${localBotChatAttachments.map((attachment, index) => `
+            <button type="button" class="local-attachment-chip" data-remove-local-attachment="${index}" title="${escapeHtml(attachment.name || "本地附件")}">
+              <span>${attachment.type === "image" ? "IMG" : "FILE"}</span>${escapeHtml(attachment.name || attachment.path.split(/[\\/]/).pop() || "attachment")}
+            </button>`).join("") || `<small>支持图片、PDF、Office、CSV、文本和 JSON 等本地附件</small>`}
+        </div>
+        <div class="local-bot-chat-composer">
+          <button type="button" class="ghost local-chat-attach" ${disabled ? "disabled" : ""}>附件</button>
+          <textarea id="local-bot-chat-input" rows="3" placeholder="在本地直接问这个机器人；Enter 发送，Shift+Enter 换行" ${disabled ? "disabled" : ""}></textarea>
+          <button type="submit" class="primary" ${disabled ? "disabled" : ""}>${disabled ? "发送中" : "发送"}</button>
+        </div>
+      </form>
+    </div>`;
+}
+
+function renderLocalBotChatModal(): string {
+  const bot = snapshot.config.bots.find((item) => item.id === localBotChatModalBotId);
+  return `
+    <div class="modal-backdrop local-chat-backdrop" data-close-local-chat="true">
+      <section class="local-chat-modal" role="dialog" aria-modal="true" aria-label="本地直聊">
+        <header class="local-chat-modal-head">
+          <div>
+            <p class="eyebrow">LOCAL BOT CHANNEL</p>
+            <h2>${bot ? `${escapeHtml(bot.name)} 的本地直聊` : "本地直聊"}</h2>
+          </div>
+          <button type="button" class="ghost compact close-local-chat">关闭</button>
+        </header>
+        ${renderLocalBotChatPanel(bot)}
+      </section>
+    </div>`;
+}
+
+function botVisualSeed(botId: string): number {
+  return [...botId].reduce((sum, char, index) => sum + char.charCodeAt(0) * (index + 7), 17);
+}
+
+function botRecentLogs(botId: string, count = 5): LogEntry[] {
+  return logs.filter((entry) => entry.botId === botId).slice(-count).reverse();
+}
+
+function botActivitySummary(bot: BotConfig): string {
+  const activeScheduled = snapshot.activeScheduledTasks.find((task) => task.botId === bot.id);
+  if (activeScheduled) return `定时任务：${activeScheduled.taskName}`;
+  const recent = botRecentLogs(bot.id, 1)[0];
+  if (!recent) return snapshot.connectedBotIds.includes(bot.id) ? "监听中，等待新消息" : "休眠中";
+  if (/Agent 工作过程|Browser Agent|命令|资源准备|正在|收到/.test(recent.message)) {
+    return recent.detail || recent.message;
+  }
+  return recent.message;
+}
+
+function botVisualState(bot: BotConfig): { state: "blocked" | "sleeping" | "idle" | "busy" | "queued" | "error"; label: string; detail: string } {
+  if (!botCanStart(bot) && !snapshot.runningBotIds.includes(bot.id)) {
+    return { state: "blocked", label: "待配置", detail: botStartBlockReason(bot) };
+  }
+  if (!snapshot.runningBotIds.includes(bot.id)) {
+    return { state: "sleeping", label: "休眠", detail: "监听未启动" };
+  }
+  const recent = botRecentLogs(bot.id, 1)[0];
+  const activeScheduled = snapshot.activeScheduledTasks.some((task) => task.botId === bot.id);
+  if (recent?.level === "error") return { state: "error", label: "异常", detail: recent.message };
+  if (activeScheduled || /Agent 工作过程|Browser Agent|命令执行|资源准备|收到.*消息|正在/.test(recent?.message ?? "")) {
+    return { state: "busy", label: "忙碌", detail: botActivitySummary(bot) };
+  }
+  return { state: snapshot.connectedBotIds.includes(bot.id) ? "idle" : "sleeping", label: snapshot.connectedBotIds.includes(bot.id) ? "空闲" : "连接中", detail: botActivitySummary(bot) };
+}
+
+function botWorkflowHud(bot: BotConfig): string {
+  const visual = botVisualState(bot);
+  const recent = botRecentLogs(bot.id, 3);
+  const capabilities = bot.capabilityRefs?.filter((ref) => ref.enabled).length ?? 0;
+  return `
+    <div class="office-hud">
+      <div class="office-hud-head">
+        <strong>${escapeHtml(bot.name)}</strong>
+        <span>${escapeHtml(visual.label)}</span>
+      </div>
+      <div class="office-hud-grid">
+        <small>Provider</small><b>${escapeHtml(imProviderLabel(bot.provider ?? "lark"))}</b>
+        <small>Skills</small><b>${bot.skillNames.length}</b>
+        <small>能力</small><b>${capabilities}</b>
+        <small>任务</small><b>${escapeHtml(visual.detail)}</b>
+      </div>
+      <div class="office-hud-flow">
+        ${recent.map((entry) => `<article class="${escapeHtml(entry.level)}"><span>${escapeHtml(entry.message)}</span><small>${escapeHtml(entry.detail || new Date(entry.time).toLocaleTimeString())}</small></article>`).join("") || `<article><span>暂无近期工作流事件</span><small>等待 Runtime 记录新日志</small></article>`}
+      </div>
+      <div class="office-hud-actions">
+        <button type="button" class="ghost compact bot-logs" data-id="${escapeHtml(bot.id)}">日志</button>
+        <button type="button" class="ghost compact bot-local-chat" data-id="${escapeHtml(bot.id)}">本地直聊</button>
+        <button type="button" class="ghost compact bot-chats" data-id="${escapeHtml(bot.id)}">飞书对话</button>
+        ${snapshot.runningBotIds.includes(bot.id)
+          ? `<button type="button" class="danger compact bot-stop" data-id="${escapeHtml(bot.id)}">停止</button>`
+          : `<button type="button" class="primary compact bot-start" data-id="${escapeHtml(bot.id)}" ${botCanStart(bot) ? "" : "disabled"}>启动</button>`}
+      </div>
+    </div>`;
+}
+
+type OfficePhaserBot = {
+  bot: BotConfig;
+  visual: ReturnType<typeof botVisualState>;
+  seed: number;
+  hue: number;
+  homeX: number;
+  homeY: number;
+  destinationKey: string;
+  x: number;
+  y: number;
+  moving?: boolean;
+  carryingTask?: boolean;
+  entering?: boolean;
+  currentRouteKey?: string;
+  routeLine?: Phaser.GameObjects.Graphics;
+  destinationMarker?: Phaser.GameObjects.Graphics;
+  trail?: Phaser.GameObjects.Graphics;
+  unit?: Phaser.GameObjects.Container;
+  sprite?: Phaser.GameObjects.Container;
+  taskCrate?: Phaser.GameObjects.Container;
+  body?: Phaser.GameObjects.Graphics;
+  ring?: Phaser.GameObjects.Graphics;
+  signal?: Phaser.GameObjects.Graphics;
+  bubble?: Phaser.GameObjects.Container;
+  label?: Phaser.GameObjects.Text;
+  pickupFx?: Phaser.GameObjects.Graphics;
+  pickupGhostCrate?: Phaser.GameObjects.Container;
+  slotIndex?: number;
+};
+
+type OfficePoint = { x: number; y: number };
+type OfficeVisualState = ReturnType<typeof botVisualState>["state"];
+type OfficeTaskCourier = {
+  id: string;
+  label: string;
+  kind: "inbound" | "active" | "exception";
+  targetBotId?: string;
+  unit?: Phaser.GameObjects.Container;
+  routeLine?: Phaser.GameObjects.Graphics;
+};
+type OfficeNavNodeKey =
+  | "entry"
+  | "pickup-west"
+  | "pickup"
+  | "pickup-east"
+  | "queue-bottom"
+  | "queue-low"
+  | "queue-mid"
+  | "queue-high"
+  | "queue-top"
+  | "active-door"
+  | "active-hub"
+  | "active-left"
+  | "active-top"
+  | "active-right"
+  | "rest-door"
+  | "rest-hub"
+  | "rest-low"
+  | "rest-high"
+  | "alert-door"
+  | "alert-hub"
+  | "alert-low"
+  | "alert-high";
+
+const officeNavNodes: Record<OfficeNavNodeKey, OfficePoint> = {
+  entry: { x: 196, y: 844 },
+  "pickup-west": { x: 362, y: 844 },
+  pickup: { x: 682, y: 738 },
+  "pickup-east": { x: 682, y: 604 },
+  "queue-bottom": { x: 362, y: 604 },
+  "queue-low": { x: 682, y: 604 },
+  "queue-mid": { x: 926, y: 604 },
+  "queue-high": { x: 1032, y: 604 },
+  "queue-top": { x: 1032, y: 390 },
+  "active-door": { x: 692, y: 308 },
+  "active-hub": { x: 692, y: 604 },
+  "active-left": { x: 190, y: 448 },
+  "active-top": { x: 430, y: 224 },
+  "active-right": { x: 560, y: 448 },
+  "rest-door": { x: 1032, y: 604 },
+  "rest-hub": { x: 1032, y: 700 },
+  "rest-low": { x: 1240, y: 778 },
+  "rest-high": { x: 1470, y: 650 },
+  "alert-door": { x: 1138, y: 390 },
+  "alert-hub": { x: 1215, y: 390 },
+  "alert-low": { x: 1220, y: 500 },
+  "alert-high": { x: 1430, y: 222 }
+};
+
+const officeRobotMoveSpeed = 210;
+const officeTaskMoveSpeed = 175;
+
+function disposeOfficeAnimation(): void {
+  officeAnimationRuntime?.dispose();
+  officeAnimationRuntime = null;
+}
+
+function statusColor(state: OfficeVisualState | "moving"): number {
+  if (state === "moving") return 0x7ffde8;
+  if (state === "busy") return 0xf0bd58;
+  if (state === "queued") return 0x78a8ff;
+  if (state === "error") return 0xff6b75;
+  if (state === "sleeping") return 0x8aa0b8;
+  if (state === "blocked") return 0x9aa09c;
+  return 0x68d19b;
+}
+
+function officeBotHomePosition(visual: ReturnType<typeof botVisualState>, index: number): { x: number; y: number; key: string } {
+  const activeWorkSlots = [
+    { x: 195, y: 462 },
+    { x: 430, y: 462 },
+    { x: 560, y: 462 },
+    { x: 195, y: 302 },
+    { x: 430, y: 302 },
+    { x: 560, y: 302 }
+  ];
+  const restSlots = [
+    { x: 1190, y: 630 },
+    { x: 1320, y: 630 },
+    { x: 1450, y: 630 },
+    { x: 1560, y: 630 },
+    { x: 1190, y: 780 },
+    { x: 1320, y: 780 },
+    { x: 1450, y: 780 },
+    { x: 1560, y: 780 }
+  ];
+  if (visual.state === "error") return { ...restSlots[index % restSlots.length], key: "rest-error" };
+  if (visual.state === "sleeping" || visual.state === "blocked") return { ...restSlots[index % restSlots.length], key: "rest" };
+  if (visual.state === "busy") return { ...activeWorkSlots[index % activeWorkSlots.length], key: "active-work" };
+  return { ...restSlots[index % restSlots.length], key: "rest" };
+}
+
+function createOfficePhaserBot(bot: BotConfig, visual: ReturnType<typeof botVisualState>, seed: number, index: number, enterFromDoor = false): OfficePhaserBot {
+  const hue = seed % 360;
+  const home = officeBotHomePosition(visual, index);
+  const remembered = officeBotMotionMemory.get(bot.id);
+  const rememberedUsable = remembered && remembered.x >= 90 && remembered.x <= 1585 && remembered.y >= 105 && remembered.y <= 850;
+  return {
+    bot,
+    visual,
+    seed,
+    hue,
+    homeX: home.x,
+    homeY: home.y,
+    destinationKey: home.key,
+    x: enterFromDoor ? officeNavNodes.entry.x : rememberedUsable ? remembered.x : home.x,
+    y: enterFromDoor ? officeNavNodes.entry.y : rememberedUsable ? remembered.y : home.y,
+    entering: enterFromDoor,
+    slotIndex: index
+  };
+}
+
+function officeBotDisplayState(item: OfficePhaserBot): OfficeVisualState | "moving" {
+  return item.moving ? "moving" : item.visual.state;
+}
+
+function officeBotDisplayLabel(item: OfficePhaserBot): string {
+  if (item.moving && item.entering) return "启动自检中";
+  return item.moving ? "移动中" : item.visual.label;
+}
+
+function officeBotDisplayDetail(item: OfficePhaserBot): string {
+  if (!item.moving) return item.visual.detail;
+  if (item.entering) return "启动后从 Bot Entry 进入 Rest Bay 完成自检";
+  const zone = item.destinationKey === "rest"
+    ? "Rest 休眠区"
+    : item.destinationKey === "rest-error"
+      ? "Exception 异常投递后返回 Rest"
+      : "Active Work 工作区";
+  if (item.destinationKey.startsWith("active")) return `收到对话任务，前往任务堆放区取箱，再进入 ${zone}`;
+  if (item.destinationKey === "rest-error") return "异常任务先送入 Exception 区，机器人红灯返回 Rest";
+  return `沿固定通道前往 ${zone}`;
+}
+
+function officeBotSpriteScale(state: OfficeVisualState | "moving"): number {
+  if (state === "moving") return .085;
+  if (state === "sleeping" || state === "blocked") return .088;
+  if (state === "busy") return .085;
+  return .082;
+}
+
+function officeBubbleDefaultVisible(state: OfficeVisualState | "moving"): boolean {
+  if (state === "moving") return false;
+  return state === "busy" || state === "error";
+}
+
+function officeAnimationBots(bots: BotConfig[]): BotConfig[] {
+  return bots.filter((bot) => snapshot.runningBotIds.includes(bot.id));
+}
+
+function officeTaskCouriers(): OfficeTaskCourier[] {
+  const queued = Array.from({ length: Math.min(snapshot.queuedTasks ?? 0, 4) }, (_, index) => ({
+    id: `queued:${index}`,
+    label: index === 0 ? "新对话进入" : `等待任务 ${index + 1}`,
+    kind: "inbound" as const
+  }));
+  return queued;
+}
+
+function createOfficePhaserScene(parent: HTMLElement, bots: BotConfig[]): { dispose: () => void; refresh: (bots: BotConfig[]) => void } {
+  const mediaReduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+  const phaserBots = officeAnimationBots(bots).map((bot, index) => createOfficePhaserBot(
+    bot,
+    botVisualState(bot),
+    botVisualSeed(bot.id),
+    index,
+    !officeBotMotionMemory.has(bot.id)
+  ));
+  let game: Phaser.Game | null = null;
+
+  class OfficeScene extends Phaser.Scene {
+    private worldWidth = 1672;
+    private worldHeight = 941;
+    private botItems = phaserBots;
+    private taskCouriers: OfficeTaskCourier[] = [];
+    private pulse = 0;
+    // The floor has one shared service lane. Reserving its entrance keeps bots from
+    // clipping through each other or overtaking during snapshot-driven transitions.
+    private serviceLaneAvailableAt = 0;
+
+    constructor() {
+      super("qft-office-runtime");
+    }
+
+    preload(): void {
+      this.load.image("qft-office-sandbox-base", officeSandboxBaseUrl);
+      this.load.image("qft-office-robot-idle", officeRobotIdleUrl);
+      this.load.image("qft-office-task-crate", officeTaskCrateUrl);
+    }
+
+    create(): void {
+      this.cameras.main.setBackgroundColor("#0d1114");
+      this.drawOpsFloor();
+      this.createAmbientLight();
+      this.refreshTaskCouriers();
+      this.botItems.forEach((item) => this.createBot(item));
+      this.botItems.forEach((item) => this.moveBotToHome(item, false));
+      this.scale.on(Phaser.Scale.Events.RESIZE, this.fitCamera, this);
+      this.fitCamera();
+    }
+
+    update(time: number): void {
+      if (mediaReduceMotion.matches) return;
+      this.pulse = time / 1000;
+      for (const item of this.botItems) {
+        if (!item.unit) continue;
+        const phase = this.pulse + item.seed * .017;
+        if (item.moving) {
+          item.ring?.setRotation(this.pulse * .12 + item.seed * .01);
+          item.sprite?.setY(-12);
+          const baseScale = officeBotSpriteScale("moving");
+          item.sprite?.setScale((item.sprite?.scaleX ?? baseScale) < 0 ? -baseScale : baseScale, baseScale);
+          item.signal?.setAlpha(.7 + Math.sin(phase * 5.6) * .09);
+          item.trail?.setAlpha(.22 + Math.sin(phase * 6.4) * .08);
+          item.taskCrate?.setVisible(Boolean(item.carryingTask));
+          item.taskCrate?.setY(26);
+          item.unit.setDepth(20 + item.unit.y / 10);
+          officeBotMotionMemory.set(item.bot.id, { x: item.unit.x, y: item.unit.y, state: item.visual.state });
+          continue;
+        }
+        item.taskCrate?.setVisible(false);
+        if (item.visual.state === "busy") {
+          item.unit.x = item.homeX;
+          item.unit.y = item.homeY;
+          item.unit.rotation = Math.sin(phase * 1.1) * .006;
+          item.sprite?.setY(-12);
+          item.taskCrate?.setY(24);
+          item.signal?.setAlpha(.68 + Math.sin(phase * 1.25) * .08);
+          item.signal?.setScale(1 + Math.sin(phase * 1.2) * .04);
+        } else if (item.visual.state === "idle") {
+          item.unit.x = item.homeX;
+          item.unit.y = item.homeY;
+          item.unit.rotation = Math.sin(phase * .24) * .004;
+          item.sprite?.setY(-12);
+        } else if (item.visual.state === "queued") {
+          item.unit.y = item.homeY;
+          item.sprite?.setY(-12);
+          item.signal?.setScale(1 + Math.sin(phase * .95) * .05);
+          item.signal?.setAlpha(.68 + Math.sin(phase * .9) * .07);
+        } else if (item.visual.state === "error") {
+          item.unit.x = item.homeX;
+          item.unit.y = item.homeY;
+          item.unit.rotation = Math.sin(phase * 1.4) * .018;
+          item.sprite?.setY(-12);
+          item.signal?.setAlpha(.55 + Math.sin(phase * 7.5) * .28);
+          item.ring?.setAlpha(.46 + Math.sin(phase * 7.5) * .24);
+          item.unit.setAlpha(1);
+        } else if (item.visual.state === "sleeping") {
+          item.unit.rotation = Math.sin(phase * .45) * .004;
+          item.sprite?.setY(-12);
+          item.signal?.setAlpha(.42 + Math.sin(phase * .75) * .08);
+          item.unit.setAlpha(1);
+        } else {
+          item.unit.setAlpha(1);
+        }
+        item.ring?.setRotation(this.pulse * .06 + item.seed * .01);
+        item.unit.setDepth(20 + item.unit.y / 10);
+        officeBotMotionMemory.set(item.bot.id, { x: item.unit.x, y: item.unit.y, state: item.visual.state });
+      }
+    }
+
+    private createAmbientLight(): void {
+      const glow = this.add.graphics();
+      glow.setDepth(2);
+      glow.fillGradientStyle(0x52f2dd, 0xffca54, 0x52f2dd, 0xff4855, .035, .035, .02, .025);
+      glow.fillRect(0, 0, this.worldWidth, this.worldHeight);
+    }
+
+    private drawOpsFloor(): void {
+      this.add.image(0, 0, "qft-office-sandbox-base")
+        .setOrigin(0, 0)
+        .setDisplaySize(this.worldWidth, this.worldHeight)
+        .setDepth(0);
+      this.drawTextureVignette();
+      this.drawNavLanes();
+    }
+
+    private drawTextureVignette(): void {
+      const shade = this.add.graphics();
+      shade.setDepth(1);
+      shade.fillGradientStyle(0x031015, 0x031015, 0x031015, 0x031015, .22, .08, .1, .2);
+      shade.fillRoundedRect(0, 0, this.worldWidth, this.worldHeight, 20);
+      shade.lineStyle(8, 0x7a858b, .42);
+      shade.strokeRoundedRect(60, 58, 1552, 830, 28);
+      shade.lineStyle(2, 0xb4c3c8, .14);
+      shade.strokeRoundedRect(82, 80, 1508, 786, 20);
+    }
+
+    private drawTextureLabels(): void {
+      const labels = [
+        { x: 137, y: 145, text: "WORK AREA", color: "#ffd66f", shadow: "#f0bd58", size: 30 },
+        { x: 1165, y: 145, text: "EXCEPTION", color: "#ff838a", shadow: "#ff4d58", size: 32 },
+        { x: 1195, y: 540, text: "REST BAY", color: "#76ffef", shadow: "#31f2cf", size: 34 },
+        { x: 126, y: 826, text: "BOT ENTRY", color: "#76ffef", shadow: "#31f2cf", size: 26 },
+        { x: 306, y: 826, text: "TASK INLET", color: "#76ffef", shadow: "#31f2cf", size: 22 },
+        { x: 464, y: 812, text: "TASK DEPOT", color: "#ffd66f", shadow: "#f0bd58", size: 22 }
+      ];
+      for (const label of labels) {
+        this.add.text(label.x, label.y, label.text, {
+          fontFamily: "Menlo, monospace",
+          fontSize: `${label.size}px`,
+          fontStyle: "900",
+          color: label.color
+        }).setDepth(5).setShadow(0, 0, label.shadow, 12, true, true);
+      }
+    }
+
+    private drawConceptZones(): void {
+      const zones = [
+        { title: "WORK AREA", sub: "机器人领取任务后在这里工作", x: 112, y: 108, w: 770, h: 560, fill: 0x1c2426, line: 0xf0bd58, text: "#ffe2a0" },
+        { title: "EXCEPTION", sub: "异常任务箱投递区", x: 1140, y: 92, w: 420, h: 340, fill: 0x26090d, line: 0xff4d58, text: "#ff9da4" },
+        { title: "REST BAY", sub: "启动自检 / 空闲等待 / 异常返回", x: 1140, y: 480, w: 420, h: 360, fill: 0x0c2b28, line: 0x31f2cf, text: "#8afff1" },
+        { title: "BOT ENTRY", sub: "启动后从门口进入", x: 108, y: 706, w: 190, h: 150, fill: 0x081f22, line: 0x31f2cf, text: "#8afff1" },
+        { title: "TASK INLET", sub: "对话任务箱进入", x: 318, y: 760, w: 160, h: 96, fill: 0x082225, line: 0x31f2cf, text: "#8afff1" },
+        { title: "TASK DEPOT", sub: "统一堆放 / 机器人领取", x: 500, y: 714, w: 250, h: 130, fill: 0x30220f, line: 0xf0bd58, text: "#ffe2a0" }
+      ];
+      zones.forEach((zone) => {
+        const panel = this.add.graphics();
+        panel.setDepth(1.5);
+        panel.fillStyle(zone.fill, .26);
+        panel.fillRoundedRect(zone.x, zone.y, zone.w, zone.h, 18);
+        panel.lineStyle(4, zone.line, .46);
+        panel.strokeRoundedRect(zone.x, zone.y, zone.w, zone.h, 18);
+        panel.lineStyle(1, zone.line, .22);
+        panel.strokeRoundedRect(zone.x + 12, zone.y + 12, zone.w - 24, zone.h - 24, 12);
+        this.add.text(zone.x + 18, zone.y + 16, zone.title, {
+          fontFamily: "Menlo, monospace",
+          fontSize: "17px",
+          fontStyle: "900",
+          color: zone.text
+        }).setDepth(4).setShadow(0, 0, `#${zone.line.toString(16).padStart(6, "0")}`, 10, true, true);
+        this.add.text(zone.x + 18, zone.y + 42, zone.sub, {
+          fontFamily: "Avenir Next, PingFang SC, sans-serif",
+          fontSize: "12px",
+          fontStyle: "700",
+          color: "rgba(233,248,245,.82)"
+        }).setDepth(4);
+      });
+    }
+
+    private drawShell(): void {
+      const floor = this.add.graphics();
+      floor.setDepth(0);
+      floor.fillGradientStyle(0x162023, 0x101719, 0x273137, 0x1b2529, 1);
+      floor.fillRoundedRect(60, 58, 1552, 830, 28);
+      floor.lineStyle(10, 0x5d6870, .9);
+      floor.strokeRoundedRect(60, 58, 1552, 830, 28);
+      floor.lineStyle(2, 0x9fb0b6, .18);
+      floor.strokeRoundedRect(82, 80, 1508, 786, 20);
+      floor.lineStyle(1, 0x657177, .16);
+      for (let x = 120; x <= 1540; x += 60) floor.lineBetween(x, 100, x, 850);
+      for (let y = 120; y <= 820; y += 60) floor.lineBetween(100, y, 1570, y);
+      floor.fillStyle(0x050809, .72);
+      floor.fillRect(875, 90, 38, 760);
+      floor.fillRect(1050, 90, 38, 760);
+      floor.fillStyle(0x718089, .82);
+      floor.fillRect(890, 125, 8, 690);
+      floor.fillRect(1064, 125, 8, 690);
+    }
+
+    private drawRoom(title: string, x: number, y: number, width: number, height: number, fill: number, line: number, text: number): void {
+      const room = this.add.graphics();
+      room.setDepth(1);
+      room.fillStyle(fill, .92);
+      room.fillRoundedRect(x, y, width, height, 22);
+      room.lineStyle(5, line, .72);
+      room.strokeRoundedRect(x, y, width, height, 22);
+      room.lineStyle(2, line, .28);
+      room.strokeRoundedRect(x + 15, y + 15, width - 30, height - 30, 14);
+      this.add.text(x + 26, y + 24, title, {
+        fontFamily: "Menlo, monospace",
+        fontSize: "30px",
+        fontStyle: "900",
+        color: `#${text.toString(16).padStart(6, "0")}`
+      }).setDepth(2).setShadow(0, 0, `#${line.toString(16).padStart(6, "0")}`, 12, true, true);
+    }
+
+    private drawNavLanes(): void {
+      this.drawLane([officeNavNodes["queue-bottom"], officeNavNodes["queue-low"], officeNavNodes["queue-mid"], officeNavNodes["queue-high"]], 0x31f2cf, .34);
+      this.drawLane([officeNavNodes["queue-low"], officeNavNodes.pickup], 0x31f2cf, .18);
+      this.drawLane([officeNavNodes.entry, officeNavNodes["pickup-west"], { x: officeNavNodes["pickup-west"].x, y: officeNavNodes["queue-bottom"].y }, officeNavNodes["queue-bottom"]], 0x31f2cf, .14);
+      this.drawLane([officeNavNodes["active-door"], officeNavNodes["active-hub"], { x: officeNavNodes["active-left"].x, y: officeNavNodes["active-hub"].y }, officeNavNodes["active-left"]], 0xf0bd58, .28);
+      this.drawLane([officeNavNodes["active-hub"], { x: officeNavNodes["active-top"].x, y: officeNavNodes["active-hub"].y }, officeNavNodes["active-top"]], 0xf0bd58, .22);
+      this.drawLane([officeNavNodes["active-hub"], { x: officeNavNodes["active-right"].x, y: officeNavNodes["active-hub"].y }, officeNavNodes["active-right"]], 0xf0bd58, .22);
+      this.drawLane([officeNavNodes["rest-door"], officeNavNodes["rest-hub"], officeNavNodes["rest-low"]], 0x31f2cf, .28);
+      this.drawLane([officeNavNodes["rest-hub"], officeNavNodes["rest-high"]], 0x31f2cf, .22);
+      this.drawLane([officeNavNodes["alert-door"], officeNavNodes["alert-hub"], officeNavNodes["alert-low"]], 0xff4d58, .28);
+      this.drawLane([officeNavNodes["alert-hub"], officeNavNodes["alert-high"]], 0xff4d58, .22);
+    }
+
+    private drawLane(points: OfficePoint[], color: number, alpha: number): void {
+      const route = this.compactRoute(points);
+      const lane = this.add.graphics();
+      lane.setDepth(2);
+      lane.lineStyle(34, color, .05 * alpha);
+      this.strokePath(lane, route);
+      lane.lineStyle(18, color, .07 * alpha);
+      this.strokePath(lane, route);
+      lane.lineStyle(4, color, .34 * alpha);
+      this.strokePath(lane, route);
+      for (let index = 1; index < route.length; index += 2) {
+        this.drawPathArrow(route[index - 1], route[index], color, alpha);
+      }
+    }
+
+    private drawTaskPickup(): void {
+      const pickup = this.add.graphics();
+      pickup.setDepth(3);
+      pickup.fillStyle(0x4c371b, .98);
+      pickup.fillRoundedRect(425, 708, 190, 92, 16);
+      pickup.lineStyle(4, 0xf0bd58, .86);
+      pickup.strokeRoundedRect(425, 708, 190, 92, 16);
+      pickup.fillStyle(0x13231f, .92);
+      pickup.fillRoundedRect(477, 728, 86, 28, 6);
+      pickup.fillStyle(0x31f2cf, .72);
+      pickup.fillRect(492, 738, 56, 6);
+      this.add.text(442, 812, "TASK PICKUP", {
+        fontFamily: "Menlo, monospace",
+        fontSize: "22px",
+        fontStyle: "900",
+        color: "#ffd66f"
+      }).setDepth(4).setShadow(0, 0, "#f0bd58", 12, true, true);
+    }
+
+    private drawEntryGate(): void {
+      const gate = this.add.graphics();
+      gate.setDepth(3);
+      gate.fillStyle(0x10181c, .98);
+      gate.fillRoundedRect(105, 700, 160, 120, 18);
+      gate.lineStyle(5, 0x31f2cf, .78);
+      gate.strokeRoundedRect(105, 700, 160, 120, 18);
+      gate.fillStyle(0x1b282e, .95);
+      gate.fillRoundedRect(143, 726, 84, 52, 8);
+      gate.lineStyle(6, 0x31f2cf, .78);
+      gate.lineBetween(185, 731, 185, 773);
+      this.add.text(126, 826, "ENTRY", {
+        fontFamily: "Menlo, monospace",
+        fontSize: "24px",
+        fontStyle: "900",
+        color: "#76ffef"
+      }).setDepth(4).setShadow(0, 0, "#31f2cf", 12, true, true);
+    }
+
+    private drawQueueLane(): void {
+      const queue = this.add.graphics();
+      queue.setDepth(3);
+      queue.fillStyle(0x0e2428, .82);
+      queue.fillRoundedRect(925, 270, 90, 520, 18);
+      queue.lineStyle(3, 0x31f2cf, .58);
+      queue.strokeRoundedRect(925, 270, 90, 520, 18);
+      this.add.text(928, 492, "QUEUE", {
+        fontFamily: "Menlo, monospace",
+        fontSize: "24px",
+        fontStyle: "900",
+        color: "#76ffef"
+      }).setDepth(4).setShadow(0, 0, "#31f2cf", 12, true, true);
+    }
+
+    private drawActiveDesks(): void {
+      [
+        { x: 280, y: 292, w: 145 },
+        { x: 520, y: 292, w: 145 },
+        { x: 720, y: 292, w: 145 },
+        { x: 300, y: 512, w: 155 },
+        { x: 560, y: 512, w: 155 },
+        { x: 760, y: 512, w: 145 }
+      ].forEach((desk) => this.drawDesk(desk.x, desk.y, desk.w, 0xf0bd58));
+    }
+
+    private drawDesk(x: number, y: number, width: number, color: number): void {
+      const desk = this.add.graphics();
+      desk.setDepth(4);
+      desk.fillStyle(0x30383c, .98);
+      desk.fillRoundedRect(x - width / 2, y - 30, width, 70, 10);
+      desk.lineStyle(2, color, .5);
+      desk.strokeRoundedRect(x - width / 2, y - 30, width, 70, 10);
+      desk.fillStyle(0x10171a, .94);
+      desk.fillRoundedRect(x - 42, y - 20, 84, 30, 5);
+      desk.fillStyle(color, .72);
+      desk.fillRect(x - 30, y - 8, 60, 5);
+      desk.fillStyle(0x6a787c, .66);
+      desk.fillCircle(x + width / 2 - 20, y - 6, 9);
+    }
+
+    private drawAlertStations(): void {
+      [
+        { x: 1245, y: 208 },
+        { x: 1415, y: 208 },
+        { x: 1245, y: 350 },
+        { x: 1415, y: 350 }
+      ].forEach((desk) => this.drawDesk(desk.x, desk.y, 120, 0xff4d58));
+      const panel = this.add.graphics();
+      panel.setDepth(4);
+      panel.fillStyle(0x1b090b, .9);
+      panel.fillRoundedRect(1280, 142, 230, 54, 10);
+      panel.lineStyle(2, 0xff4d58, .72);
+      panel.strokeRoundedRect(1280, 142, 230, 54, 10);
+      panel.fillStyle(0xff4d58, .82);
+      panel.fillTriangle(1320, 152, 1300, 184, 1340, 184);
+    }
+
+    private drawNodeLights(): void {
+      const dots = this.add.graphics();
+      dots.setDepth(5);
+      for (const [key, point] of Object.entries(officeNavNodes) as Array<[OfficeNavNodeKey, OfficePoint]>) {
+        const color = key.startsWith("alert") ? 0xff4d58 : key.startsWith("active") ? 0xf0bd58 : 0x31f2cf;
+        dots.fillStyle(color, .78);
+        dots.fillCircle(point.x, point.y, 4);
+      }
+    }
+
+    private createTaskCourierUnit(courier: OfficeTaskCourier, index: number): Phaser.GameObjects.Container {
+      const origin = courier.kind === "exception"
+        ? { x: officeNavNodes.pickup.x + 22, y: officeNavNodes.pickup.y - 30 }
+        : { x: officeNavNodes["pickup-west"].x - 22, y: officeNavNodes["pickup-west"].y };
+      const unit = this.add.container(origin.x, origin.y);
+      const body = this.add.graphics();
+      const accent = courier.kind === "exception" ? 0xff4d58 : courier.kind === "active" ? 0xf0bd58 : 0x31f2cf;
+      body.fillStyle(0x0a1114, .42);
+      body.fillEllipse(0, 24, 58, 16);
+      const crate = this.createTaskCrate();
+      crate.setPosition(0, 0);
+      crate.setScale(courier.kind === "exception" ? .82 : .76);
+      const scan = this.add.graphics();
+      scan.lineStyle(2, accent, .65);
+      scan.strokeRoundedRect(-29, -23, 58, 46, 8);
+      scan.lineStyle(1, accent, .28);
+      scan.strokeRoundedRect(-38, -30, 76, 60, 10);
+      unit.add([body, crate, scan]);
+      unit.setDepth(16 + index);
+      return unit;
+    }
+
+    private taskCourierDestination(courier: OfficeTaskCourier, index: number): OfficePoint {
+      if (courier.kind === "exception") {
+        return { x: officeNavNodes["alert-hub"].x + 38 + (index % 2) * 42, y: officeNavNodes["alert-hub"].y + 42 + Math.floor(index / 2) * 34 };
+      }
+      const depotTargets = [
+        { x: officeNavNodes.pickup.x - 48, y: officeNavNodes.pickup.y - 72 },
+        { x: officeNavNodes.pickup.x, y: officeNavNodes.pickup.y - 72 },
+        { x: officeNavNodes.pickup.x + 48, y: officeNavNodes.pickup.y - 72 },
+        { x: officeNavNodes.pickup.x - 24, y: officeNavNodes.pickup.y - 112 },
+        { x: officeNavNodes.pickup.x + 24, y: officeNavNodes.pickup.y - 112 },
+        { x: officeNavNodes.pickup.x, y: officeNavNodes.pickup.y - 150 }
+      ];
+      return depotTargets[index % depotTargets.length];
+    }
+
+    private buildTaskCourierRoute(courier: OfficeTaskCourier, index: number): OfficePoint[] {
+      const destination = this.taskCourierDestination(courier, index);
+      const route: OfficePoint[] = courier.kind === "exception"
+        ? [
+          { x: officeNavNodes.pickup.x + 22, y: officeNavNodes.pickup.y - 30 },
+          officeNavNodes.pickup,
+          officeNavNodes["pickup-east"],
+          officeNavNodes["queue-bottom"],
+          officeNavNodes["queue-low"],
+          officeNavNodes["queue-mid"],
+          officeNavNodes["queue-high"],
+          officeNavNodes["queue-top"],
+          officeNavNodes["alert-door"],
+          officeNavNodes["alert-hub"],
+          destination
+        ]
+        : [
+          { x: officeNavNodes.entry.x + 22, y: officeNavNodes.entry.y },
+          { x: officeNavNodes["pickup-west"].x, y: officeNavNodes.entry.y },
+          { x: officeNavNodes["pickup-west"].x, y: officeNavNodes.pickup.y + 12 },
+          { x: officeNavNodes.pickup.x, y: officeNavNodes.pickup.y + 12 },
+          destination
+        ];
+      return this.compactRoute(route);
+    }
+
+    private animateTaskCourier(courier: OfficeTaskCourier, index: number): void {
+      if (!courier.unit) return;
+      const route = this.buildTaskCourierRoute(courier, index);
+      courier.routeLine?.destroy();
+      const line = this.add.graphics();
+      line.setDepth(6);
+      const accent = courier.kind === "exception" ? 0xff4d58 : courier.kind === "active" ? 0xf0bd58 : 0x31f2cf;
+      line.lineStyle(4, accent, 0);
+      for (let step = 1; step < route.length; step += 1) {
+        line.lineBetween(route[step - 1].x, route[step - 1].y, route[step].x, route[step].y);
+      }
+      courier.routeLine = line;
+      let step = 1;
+      const walk = () => {
+        if (!courier.unit) return;
+        const target = route[step];
+        const segmentDistance = Phaser.Math.Distance.Between(courier.unit.x, courier.unit.y, target.x, target.y);
+        this.tweens.add({
+          targets: courier.unit,
+          x: target.x,
+          y: target.y,
+          duration: Math.max(180, (segmentDistance / officeTaskMoveSpeed) * 1000),
+          ease: "Linear",
+          onUpdate: () => {
+            if (!courier.unit) return;
+            courier.unit.setDepth(16 + courier.unit.y / 12);
+          },
+          onComplete: () => {
+            step += 1;
+            if (step >= route.length) {
+              courier.unit?.setPosition(route[route.length - 1].x, route[route.length - 1].y);
+              return;
+            }
+            walk();
+          }
+        });
+      };
+      walk();
+    }
+
+    private refreshTaskCouriers(): void {
+      const nextCouriers = officeTaskCouriers();
+      const currentById = new Map(this.taskCouriers.map((courier) => [courier.id, courier]));
+      const nextIds = new Set(nextCouriers.map((courier) => courier.id));
+      for (const courier of this.taskCouriers) {
+        if (nextIds.has(courier.id)) continue;
+        courier.routeLine?.destroy();
+        courier.unit?.destroy(true);
+      }
+      this.taskCouriers = nextCouriers.map((next, index) => {
+        const current = currentById.get(next.id);
+        if (current) {
+          current.label = next.label;
+          current.kind = next.kind;
+          current.targetBotId = next.targetBotId;
+          return current;
+        }
+        const courier = { ...next };
+        courier.unit = this.createTaskCourierUnit(courier, index);
+        this.animateTaskCourier(courier, index);
+        return courier;
+      });
+    }
+
+    refreshBots(nextBots: BotConfig[]): void {
+      this.refreshTaskCouriers();
+      const currentById = new Map(this.botItems.map((item) => [item.bot.id, item]));
+      const nextItems = officeAnimationBots(nextBots).map((bot, index) => createOfficePhaserBot(
+        bot,
+        botVisualState(bot),
+        botVisualSeed(bot.id),
+        index,
+        !currentById.has(bot.id) && !officeBotMotionMemory.has(bot.id)
+      ));
+      const nextIds = new Set(nextItems.map((item) => item.bot.id));
+      for (const item of this.botItems) {
+        if (nextIds.has(item.bot.id)) continue;
+        item.pickupFx?.destroy();
+        item.pickupGhostCrate?.destroy(true);
+        item.unit?.destroy(true);
+        officeBotMotionMemory.delete(item.bot.id);
+      }
+      this.botItems = nextItems.map((next) => {
+        const current = currentById.get(next.bot.id);
+        if (!current) {
+          this.createBot(next);
+          this.moveBotToHome(next, false);
+          return next;
+        }
+        current.bot = next.bot;
+        current.seed = next.seed;
+        current.hue = next.hue;
+        current.homeX = next.homeX;
+        current.homeY = next.homeY;
+        current.destinationKey = next.destinationKey;
+        current.slotIndex = next.slotIndex;
+        const stateChanged = current.visual.state !== next.visual.state;
+        current.visual = next.visual;
+        this.moveBotToHome(current, stateChanged);
+        this.refreshBotVisual(current);
+        return current;
+      });
+    }
+
+    private fitCamera(): void {
+      this.cameras.main.setViewport(0, 0, this.worldWidth, this.worldHeight);
+      this.cameras.main.setZoom(1);
+      this.cameras.main.centerOn(this.worldWidth / 2, this.worldHeight / 2);
+    }
+
+    private drawFloor(): void {
+      const floor = this.add.graphics();
+      floor.fillGradientStyle(0x1b2527, 0x172022, 0x30383a, 0x262f31, 1);
+      floor.fillRoundedRect(28, 30, this.worldWidth - 56, this.worldHeight - 60, 26);
+      floor.lineStyle(9, 0x56616a, .92);
+      floor.strokeRoundedRect(28, 30, this.worldWidth - 56, this.worldHeight - 60, 26);
+      floor.lineStyle(3, 0x96a1a5, .22);
+      floor.strokeRoundedRect(48, 50, this.worldWidth - 96, this.worldHeight - 100, 18);
+      floor.lineStyle(1, 0x5f696c, .22);
+      for (let x = 78; x < this.worldWidth - 78; x += 54) floor.lineBetween(x, 76, x, this.worldHeight - 72);
+      for (let y = 78; y < this.worldHeight - 78; y += 54) floor.lineBetween(76, y, this.worldWidth - 76, y);
+      const glow = this.add.graphics();
+      glow.fillStyle(0x27f1d0, .08);
+      glow.fillCircle(590, 410, 300);
+      glow.fillStyle(0xff453f, .08);
+      glow.fillCircle(1070, 180, 200);
+      this.drawWalls();
+    }
+
+    private drawWalls(): void {
+      const walls = this.add.graphics();
+      walls.fillStyle(0x11191c, .95);
+      walls.fillRoundedRect(44, 48, 1186, 34, 12);
+      walls.fillRoundedRect(44, 636, 1186, 34, 12);
+      walls.fillRoundedRect(44, 48, 34, 588, 12);
+      walls.fillRoundedRect(1196, 48, 34, 588, 12);
+      walls.fillRoundedRect(738, 70, 30, 560, 10);
+      walls.fillRoundedRect(768, 306, 426, 28, 10);
+      walls.lineStyle(2, 0xaec6ca, .18);
+      walls.lineBetween(54, 86, 1188, 86);
+      walls.lineBetween(78, 628, 1188, 628);
+      walls.lineStyle(8, 0x27f1d0, .82);
+      walls.lineBetween(110, 636, 180, 636);
+      walls.lineStyle(8, 0xff4d48, .75);
+      walls.lineBetween(880, 86, 1160, 86);
+      walls.lineStyle(8, 0x31f2cf, .68);
+      walls.lineBetween(850, 334, 1128, 334);
+    }
+
+    private drawZones(): void {
+      const zones = [
+        { name: "ACTIVE WORK", x: 96, y: 112, w: 596, h: 358, fill: 0x2f3a35, line: 0xf0bd58, label: 0xffdd79 },
+        { name: "TASK PICKUP", x: 392, y: 518, w: 262, h: 108, fill: 0x4d3d1e, line: 0xf0bd58, label: 0xffd26e },
+        { name: "QUEUE", x: 726, y: 330, w: 118, h: 286, fill: 0x233b3f, line: 0x31f2cf, label: 0x6fffe7 },
+        { name: "REST", x: 830, y: 356, w: 342, h: 260, fill: 0x173932, line: 0x31f2cf, label: 0x6fffe7 },
+        { name: "ALERT", x: 840, y: 104, w: 330, h: 178, fill: 0x3c1718, line: 0xff4d48, label: 0xff8b86 }
+      ];
+      zones.forEach((zone) => {
+        const g = this.add.graphics();
+        g.fillStyle(zone.fill, .82);
+        g.fillRoundedRect(zone.x, zone.y, zone.w, zone.h, 16);
+        g.lineStyle(4, zone.line, .72);
+        g.strokeRoundedRect(zone.x, zone.y, zone.w, zone.h, 16);
+        g.lineStyle(1, zone.line, .28);
+        g.strokeRoundedRect(zone.x + 9, zone.y + 9, zone.w - 18, zone.h - 18, 12);
+        this.add.text(zone.x + 16, zone.y + 12, zone.name, {
+          fontFamily: "Menlo, monospace",
+          fontSize: "20px",
+          fontStyle: "900",
+          color: `#${zone.label.toString(16).padStart(6, "0")}`
+        }).setShadow(0, 0, `#${zone.label.toString(16).padStart(6, "0")}`, 10, true, true);
+      });
+    }
+
+    private drawPaths(): void {
+      const main = [
+        { x: 142, y: 638 },
+        { x: 260, y: 638 },
+        { x: 315, y: 560 },
+        { x: 438, y: 560 },
+        { x: 520, y: 518 },
+        { x: 640, y: 486 },
+        { x: 742, y: 486 },
+        { x: 786, y: 548 },
+        { x: 890, y: 548 },
+        { x: 930, y: 500 },
+        { x: 930, y: 388 }
+      ];
+      const active = [
+        { x: 520, y: 518 },
+        { x: 615, y: 420 },
+        { x: 614, y: 288 },
+        { x: 690, y: 238 },
+        { x: 690, y: 144 },
+        { x: 532, y: 144 },
+        { x: 408, y: 170 },
+        { x: 310, y: 268 },
+        { x: 190, y: 268 },
+        { x: 152, y: 392 }
+      ];
+      const queue = [
+        { x: 786, y: 548 },
+        { x: 786, y: 468 },
+        { x: 786, y: 388 },
+        { x: 786, y: 334 }
+      ];
+      const alert = [
+        { x: 930, y: 388 },
+        { x: 930, y: 292 },
+        { x: 980, y: 230 },
+        { x: 1120, y: 230 },
+        { x: 1120, y: 140 }
+      ];
+      this.drawGlowingPath(main, 0x31f2cf, .96);
+      this.drawGlowingPath(active, 0xf0bd58, .8);
+      this.drawGlowingPath(queue, 0x31f2cf, .82);
+      this.drawGlowingPath(alert, 0xff4d48, .76);
+    }
+
+    private drawGlowingPath(points: OfficePoint[], color: number, alpha: number): void {
+      const glow = this.add.graphics();
+      glow.lineStyle(18, color, .12 * alpha);
+      this.strokePath(glow, points);
+      glow.lineStyle(9, color, .3 * alpha);
+      this.strokePath(glow, points);
+      glow.lineStyle(4, color, .9 * alpha);
+      this.strokePath(glow, points);
+      for (let index = 1; index < points.length; index += 2) {
+        this.drawPathArrow(points[index - 1], points[index], color, alpha);
+      }
+    }
+
+    private strokePath(graphics: Phaser.GameObjects.Graphics, points: OfficePoint[]): void {
+      for (let index = 1; index < points.length; index += 1) {
+        graphics.lineBetween(points[index - 1].x, points[index - 1].y, points[index].x, points[index].y);
+      }
+    }
+
+    private drawPathArrow(from: OfficePoint, to: OfficePoint, color: number, alpha: number): void {
+      const angle = Phaser.Math.Angle.Between(from.x, from.y, to.x, to.y);
+      const mid = { x: (from.x + to.x) / 2, y: (from.y + to.y) / 2 };
+      const arrow = this.add.graphics();
+      arrow.setDepth(3);
+      arrow.fillStyle(color, .86 * alpha);
+      arrow.fillTriangle(
+        mid.x + Math.cos(angle) * 12,
+        mid.y + Math.sin(angle) * 12,
+        mid.x + Math.cos(angle + 2.45) * 9,
+        mid.y + Math.sin(angle + 2.45) * 9,
+        mid.x + Math.cos(angle - 2.45) * 9,
+        mid.y + Math.sin(angle - 2.45) * 9
+      );
+    }
+
+    private drawRouteLandmarks(): void {
+      const door = this.add.graphics();
+      door.fillStyle(0x121b1f, .98);
+      door.fillRoundedRect(64, 562, 116, 88, 12);
+      door.lineStyle(4, 0x31f2cf, .72);
+      door.strokeRoundedRect(64, 562, 116, 88, 12);
+      door.fillStyle(0x1e2a2e, .95);
+      door.fillRoundedRect(88, 580, 68, 48, 7);
+      door.lineStyle(5, 0x31f2cf, .82);
+      door.lineBetween(122, 584, 122, 624);
+      this.add.text(76, 650, "ENTRY", {
+        fontFamily: "Menlo, monospace",
+        fontSize: "22px",
+        fontStyle: "900",
+        color: "#6fffe7"
+      }).setShadow(0, 0, "#31f2cf", 12, true, true);
+
+      const pickup = this.add.graphics();
+      pickup.fillStyle(0x52401d, .98);
+      pickup.fillRoundedRect(420, 548, 210, 62, 13);
+      pickup.lineStyle(4, 0xf0bd58, .82);
+      pickup.strokeRoundedRect(420, 548, 210, 62, 13);
+      pickup.fillStyle(0x172820, .92);
+      pickup.fillRoundedRect(482, 566, 76, 22, 5);
+      pickup.fillStyle(0x31f2cf, .78);
+      pickup.fillRect(494, 572, 52, 5);
+      pickup.lineStyle(2, 0xfff0b5, .5);
+      pickup.strokeCircle(584, 577, 17);
+      pickup.strokeCircle(584, 577, 27);
+      this.add.text(440, 614, "TASK PICKUP", {
+        fontFamily: "Menlo, monospace",
+        fontSize: "23px",
+        fontStyle: "900",
+        color: "#ffd26e"
+      }).setShadow(0, 0, "#f0bd58", 12, true, true);
+      this.drawRestPods();
+      this.drawAlertConsoles();
+    }
+
+    private drawDesks(): void {
+      [
+        { x: 208, y: 220, w: 122 },
+        { x: 410, y: 176, w: 122 },
+        { x: 596, y: 184, w: 122 },
+        { x: 265, y: 398, w: 138 },
+        { x: 482, y: 346, w: 126 },
+        { x: 654, y: 290, w: 116 }
+      ].forEach((item) => {
+        const desk = this.add.graphics();
+        desk.fillStyle(0x2e3438, .98);
+        desk.fillRoundedRect(item.x - item.w / 2, item.y + 26, item.w, 54, 10);
+        desk.lineStyle(2, 0xf0bd58, .46);
+        desk.strokeRoundedRect(item.x - item.w / 2, item.y + 26, item.w, 54, 10);
+        desk.fillStyle(0x11191d, .94);
+        desk.fillRoundedRect(item.x - 34, item.y + 38, 68, 22, 5);
+        desk.fillStyle(0xf0bd58, .7);
+        desk.fillRect(item.x - 24, item.y + 45, 48, 5);
+        desk.fillStyle(0x617074, .72);
+        desk.fillCircle(item.x + item.w / 2 - 18, item.y + 44, 8);
+      });
+    }
+
+    private drawRestPods(): void {
+      const pods = [
+        { x: 1240, y: 625, sleeping: true },
+        { x: 1410, y: 625, sleeping: true },
+        { x: 1240, y: 760, sleeping: true },
+        { x: 1410, y: 760, sleeping: false }
+      ];
+      pods.forEach((pod) => {
+        const g = this.add.graphics();
+        g.setDepth(4);
+        g.fillStyle(0x102722, .92);
+        g.fillRoundedRect(pod.x - 54, pod.y - 25, 108, 50, 20);
+        g.lineStyle(3, 0x31f2cf, .7);
+        g.strokeRoundedRect(pod.x - 54, pod.y - 25, 108, 50, 20);
+        g.fillStyle(0x31f2cf, pod.sleeping ? .2 : .42);
+        g.fillRoundedRect(pod.x - 35, pod.y - 11, 70, 22, 10);
+        if (pod.sleeping) {
+          this.add.text(pod.x + 22, pod.y - 28, "Zz", {
+            fontFamily: "Menlo, monospace",
+            fontSize: "13px",
+            fontStyle: "900",
+            color: "#6fffe7"
+          }).setDepth(5).setAlpha(.8);
+        }
+      });
+      [1500, 1540].forEach((x) => {
+        const g = this.add.graphics();
+        g.setDepth(4);
+        g.fillStyle(0x122a25, .95);
+        g.fillRoundedRect(x - 18, 600, 36, 120, 16);
+        g.lineStyle(3, 0x31f2cf, .75);
+        g.strokeRoundedRect(x - 18, 600, 36, 120, 16);
+        g.fillStyle(0x31f2cf, .8);
+        g.fillRect(x - 6, 630, 12, 58);
+      });
+    }
+
+    private drawAlertConsoles(): void {
+      const panel = this.add.graphics();
+      panel.fillStyle(0x18090a, .95);
+      panel.fillRoundedRect(935, 128, 178, 60, 10);
+      panel.lineStyle(2, 0xff4d48, .72);
+      panel.strokeRoundedRect(935, 128, 178, 60, 10);
+      panel.fillStyle(0xff4d48, .82);
+      panel.fillTriangle(1024, 140, 1004, 176, 1044, 176);
+      panel.fillStyle(0x18090a, .92);
+      panel.fillCircle(1024, 164, 6);
+      this.add.text(1048, 146, "ALERT", {
+        fontFamily: "Menlo, monospace",
+        fontSize: "18px",
+        fontStyle: "900",
+        color: "#ff8b86"
+      }).setShadow(0, 0, "#ff4d48", 12, true, true);
+      [
+        { x: 956, y: 238 },
+        { x: 1114, y: 244 }
+      ].forEach((desk) => {
+        const g = this.add.graphics();
+        g.fillStyle(0x211012, .98);
+        g.fillRoundedRect(desk.x - 52, desk.y + 22, 104, 46, 9);
+        g.lineStyle(2, 0xff4d48, .55);
+        g.strokeRoundedRect(desk.x - 52, desk.y + 22, 104, 46, 9);
+        g.fillStyle(0xff4d48, .72);
+        g.fillRect(desk.x - 28, desk.y + 36, 56, 5);
+        g.fillRect(desk.x - 18, desk.y + 47, 36, 4);
+      });
+    }
+
+    private createBotAvatar(item: OfficePhaserBot): Phaser.GameObjects.Container {
+      const displayState = officeBotDisplayState(item);
+      const accent = statusColor(displayState);
+      const avatar = this.add.container(0, -12);
+      const shadow = this.add.ellipse(4, 61, 78, 24, 0x020606, .32);
+      const sprite = this.add.image(0, 0, "qft-office-robot-idle")
+        .setOrigin(.5, .82)
+        .setTint(displayState === "error" ? 0xffb9bd : displayState === "sleeping" || displayState === "blocked" ? 0xd6e3ea : 0xffffff);
+      const aura = this.add.graphics();
+      aura.lineStyle(3, accent, displayState === "moving" ? .52 : .34);
+      aura.strokeEllipse(4, 44, 94, 34);
+      aura.lineStyle(1, 0xffffff, .12);
+      aura.strokeEllipse(4, 44, 122, 46);
+      const faceText = displayState === "error" || displayState === "sleeping"
+        ? this.add.text(16, -33, displayState === "error" ? "x x" : "- -", {
+          fontFamily: "Menlo, monospace",
+          fontSize: "20px",
+          fontStyle: "900",
+          color: displayState === "error" ? "#ff8790" : "#84fff0"
+        }).setOrigin(.5, .5)
+        : null;
+
+      if (displayState === "busy") {
+        const tool = this.add.graphics();
+        tool.lineStyle(6, 0xffd66f, .92);
+        tool.lineBetween(42, 10, 66, -16);
+        tool.lineStyle(2, 0xffffff, .72);
+        tool.strokeCircle(68, -18, 9);
+        avatar.add(tool);
+      }
+      if (displayState === "sleeping") {
+        const zText = this.add.text(42, -96, "Zz", {
+          fontFamily: "Menlo, monospace",
+          fontSize: "20px",
+          fontStyle: "900",
+          color: "#84fff0"
+        }).setOrigin(.5, .5);
+        avatar.add(zText);
+      }
+      if (displayState === "error") {
+        const alert = this.add.graphics();
+        alert.lineStyle(5, 0xff4d58, .82);
+        alert.strokeEllipse(6, -18, 112, 132);
+        alert.lineStyle(2, 0xff9aa0, .42);
+        alert.strokeEllipse(6, -18, 138, 158);
+        avatar.add(alert);
+      }
+
+      avatar.add([shadow, sprite, aura]);
+      if (faceText) avatar.add(faceText);
+      return avatar;
+    }
+
+    private createTaskCrate(): Phaser.GameObjects.Container {
+      const crate = this.add.container(0, 0);
+      const shadow = this.add.ellipse(0, 18, 42, 14, 0x020606, .3);
+      const image = this.add.image(0, 0, "qft-office-task-crate")
+        .setOrigin(.5, .68)
+        .setScale(.064);
+      crate.add([shadow, image]);
+      return crate;
+    }
+
+    private createBot(item: OfficePhaserBot): void {
+      const displayState = officeBotDisplayState(item);
+      const accent = statusColor(displayState);
+      const unit = this.add.container(item.x, item.y);
+      const ring = this.add.graphics();
+      ring.lineStyle(3, accent, .28);
+      ring.strokeCircle(0, 10, 34);
+      ring.lineStyle(2, accent, .18);
+      ring.strokeCircle(0, 10, 45);
+
+      const shadow = this.add.ellipse(0, 38, 64, 20, 0x030707, .28);
+      const sprite = this.createBotAvatar(item);
+      sprite.setScale(officeBotSpriteScale(displayState));
+      const taskCrate = this.createTaskCrate();
+      taskCrate.setPosition(26, 25);
+      taskCrate.setScale(.74);
+      taskCrate.setAlpha(.9);
+      taskCrate.setVisible(false);
+
+      const signal = this.add.graphics();
+      signal.fillStyle(accent, .74);
+      signal.fillCircle(0, 12, 4.5);
+      signal.lineStyle(2, accent, .32);
+      signal.strokeCircle(0, 12, 18);
+
+      const label = this.add.text(0, 70, `${item.bot.name} / ${officeBotDisplayLabel(item)}`, {
+        fontFamily: "Avenir Next, PingFang SC, sans-serif",
+        fontSize: "11px",
+        fontStyle: "700",
+        color: "#17342b",
+        backgroundColor: "rgba(255,255,255,.74)",
+        padding: { x: 7, y: 3 }
+      }).setOrigin(.5, .5).setStroke("rgba(39,108,91,.28)", 2);
+      label.setVisible(selectedBotId === item.bot.id);
+
+      const bubble = this.createBubble(item);
+      bubble.setPosition(0, -92);
+      bubble.setVisible(officeBubbleDefaultVisible(displayState));
+
+      unit.add([ring, shadow, sprite, taskCrate, signal, label, bubble]);
+      unit.setDepth(20 + item.y / 10);
+      unit.setSize(96, 122);
+      unit.setInteractive(new Phaser.Geom.Circle(0, 10, 48), Phaser.Geom.Circle.Contains);
+      unit.on("pointerover", () => {
+        item.bubble?.setVisible(true);
+        item.label?.setVisible(true);
+        this.drawRoutePreview(item, this.buildRoute(item), true);
+        unit.setScale(1.06);
+      });
+      unit.on("pointerout", () => {
+        item.bubble?.setVisible(officeBubbleDefaultVisible(officeBotDisplayState(item)));
+        item.label?.setVisible(selectedBotId === item.bot.id);
+        if (selectedBotId !== item.bot.id) {
+          item.routeLine?.destroy();
+          item.routeLine = undefined;
+          item.destinationMarker?.destroy();
+          item.destinationMarker = undefined;
+        }
+        unit.setScale(1);
+      });
+      unit.on("pointerdown", () => {
+        selectedBotId = item.bot.id;
+        animationHudOpenBotId = item.bot.id;
+        setUiFeedback("info", "已选中机器人", item.bot.name);
+        render();
+      });
+      if (!item.moving && item.visual.state === "sleeping") unit.setRotation(0).setScale(.94);
+      if (item.visual.state === "blocked") unit.setAlpha(.66);
+      item.unit = unit;
+      item.sprite = sprite;
+      item.taskCrate = taskCrate;
+      item.ring = ring;
+      item.signal = signal;
+      item.bubble = bubble;
+      item.label = label;
+    }
+
+    private refreshBotVisual(item: OfficePhaserBot): void {
+      const displayState = officeBotDisplayState(item);
+      const accent = statusColor(displayState);
+      item.label?.setText(`${item.bot.name} / ${officeBotDisplayLabel(item)}`);
+      item.label?.setVisible(selectedBotId === item.bot.id);
+      if (item.sprite) {
+        const nextAvatar = this.createBotAvatar(item);
+        nextAvatar.setPosition(item.sprite.x, item.sprite.y);
+        nextAvatar.setScale(item.sprite.scaleX, item.sprite.scaleY);
+        item.unit?.replace(item.sprite, nextAvatar, true);
+        item.sprite.destroy(true);
+        item.sprite = nextAvatar;
+      }
+      item.sprite?.setScale(officeBotSpriteScale(displayState));
+      item.sprite?.setY(-12);
+      item.taskCrate?.setVisible(false);
+      item.signal?.clear();
+      item.signal?.fillStyle(accent, .74);
+      item.signal?.fillCircle(0, 12, 4.5);
+      item.signal?.lineStyle(2, accent, .32);
+      item.signal?.strokeCircle(0, 12, 18);
+      item.ring?.clear();
+      item.ring?.lineStyle(3, accent, .28);
+      item.ring?.strokeCircle(0, 10, 34);
+      item.ring?.lineStyle(2, accent, .18);
+      item.ring?.strokeCircle(0, 10, 45);
+      item.bubble?.destroy(true);
+      item.bubble = this.createBubble(item);
+      item.bubble.setPosition(0, -92);
+      item.bubble.setVisible(officeBubbleDefaultVisible(displayState));
+      item.unit?.add(item.bubble);
+      item.unit?.setAlpha(item.visual.state === "blocked" ? .66 : 1);
+      if (item.moving || item.visual.state !== "sleeping") item.unit?.setScale(1);
+      if (!item.moving && item.visual.state === "sleeping") item.unit?.setRotation(0).setScale(.94);
+    }
+
+    private moveBotToHome(item: OfficePhaserBot, stateChanged: boolean): void {
+      if (!item.unit) return;
+      const routeKey = `${item.destinationKey}:${Math.round(item.homeX)}:${Math.round(item.homeY)}`;
+      if (item.moving && item.currentRouteKey === routeKey) return;
+      const route = this.buildRoute(item);
+      const distance = Phaser.Math.Distance.Between(item.unit.x, item.unit.y, item.homeX, item.homeY);
+      if (distance < 1) {
+        item.unit.x = item.homeX;
+        item.unit.y = item.homeY;
+        item.moving = false;
+        item.entering = false;
+        item.routeLine?.destroy();
+        item.routeLine = undefined;
+        item.currentRouteKey = routeKey;
+        if (item.visual.state === "sleeping") item.unit.setRotation(0).setScale(.94);
+        this.refreshBotVisual(item);
+        officeBotMotionMemory.set(item.bot.id, { x: item.unit.x, y: item.unit.y, state: item.visual.state });
+        return;
+      }
+      item.moving = true;
+      item.carryingTask = item.destinationKey === "rest-error";
+      item.currentRouteKey = routeKey;
+      this.tweens.killTweensOf(item.unit);
+      item.unit.setRotation(0).setScale(1);
+      item.routeLine?.destroy();
+      item.routeLine = undefined;
+      item.trail?.destroy();
+      item.trail = this.add.graphics();
+      item.trail.setDepth(7);
+      this.refreshBotVisual(item);
+      const startWalk = () => this.walkRoute(item, route, stateChanged, () => {
+        item.moving = false;
+        item.entering = false;
+        item.routeLine?.destroy();
+        item.routeLine = undefined;
+        item.destinationMarker?.destroy();
+        item.destinationMarker = undefined;
+        item.trail?.destroy();
+        item.trail = undefined;
+        item.pickupFx?.destroy();
+        item.pickupFx = undefined;
+        item.pickupGhostCrate?.destroy(true);
+        item.pickupGhostCrate = undefined;
+        item.sprite?.setY(-12);
+        item.sprite?.setScale(officeBotSpriteScale(item.visual.state));
+        item.taskCrate?.setVisible(false);
+        item.carryingTask = false;
+        if (item.visual.state === "sleeping") item.unit?.setRotation(0).setScale(.94);
+        this.refreshBotVisual(item);
+        officeBotMotionMemory.set(item.bot.id, { x: item.homeX, y: item.homeY, state: item.visual.state });
+      });
+      const now = this.time.now;
+      const laneGapMs = 1450;
+      const staggerMs = Math.max(0, this.serviceLaneAvailableAt - now) + (stateChanged ? 0 : 160);
+      this.serviceLaneAvailableAt = now + staggerMs + laneGapMs;
+      this.time.delayedCall(staggerMs, startWalk);
+    }
+
+    private buildRoute(item: OfficePhaserBot): OfficePoint[] {
+      const start = { x: item.unit?.x ?? item.x, y: item.unit?.y ?? item.y };
+      const destination = { x: item.homeX, y: item.homeY };
+      const restExit = [officeNavNodes["rest-hub"], officeNavNodes["rest-door"], officeNavNodes["queue-low"]];
+      const activeEntry = [officeNavNodes["pickup-east"], officeNavNodes["active-door"], officeNavNodes["active-hub"]];
+      const restEntry = [officeNavNodes["queue-low"], officeNavNodes["rest-door"], officeNavNodes["rest-hub"]];
+      const activeStation = destination.x < 330
+        ? officeNavNodes["active-left"]
+        : destination.y < 330
+          ? officeNavNodes["active-top"]
+          : destination.x > 540
+            ? officeNavNodes["active-right"]
+            : officeNavNodes["active-hub"];
+      const activeApproach = [
+        officeNavNodes["active-hub"],
+        { x: activeStation.x, y: officeNavNodes["active-hub"].y },
+        activeStation
+      ];
+      const leaveActive = [
+        start,
+        { x: start.x, y: officeNavNodes["active-hub"].y },
+        officeNavNodes["active-hub"]
+      ];
+
+      // This is intentionally a route table, not graph search: every path maps to
+      // a visible corridor in the sandbox and every turn is a real station junction.
+      if (item.entering) {
+        return this.compactRoute([
+          start,
+          officeNavNodes["pickup-west"],
+          officeNavNodes["queue-bottom"],
+          officeNavNodes["queue-low"],
+          ...restEntry,
+          destination
+        ]);
+      }
+      if (item.destinationKey === "active-work") {
+        return this.compactRoute([
+          start,
+          ...restExit,
+          officeNavNodes["pickup-east"],
+          officeNavNodes.pickup,
+          officeNavNodes["pickup-east"],
+          ...activeEntry,
+          ...activeApproach,
+          destination
+        ]);
+      }
+      if (item.destinationKey === "rest-error") {
+        return this.compactRoute([
+          ...leaveActive,
+          officeNavNodes["active-door"],
+          officeNavNodes["pickup-east"],
+          officeNavNodes["queue-low"],
+          officeNavNodes["queue-mid"],
+          officeNavNodes["queue-high"],
+          officeNavNodes["queue-top"],
+          officeNavNodes["alert-door"],
+          officeNavNodes["alert-hub"],
+          officeNavNodes["alert-door"],
+          officeNavNodes["queue-top"],
+          officeNavNodes["queue-high"],
+          officeNavNodes["queue-mid"],
+          ...restEntry,
+          destination
+        ]);
+      }
+      return this.compactRoute([
+        ...leaveActive,
+        officeNavNodes["active-door"],
+        officeNavNodes["pickup-east"],
+        ...restEntry,
+        destination
+      ]);
+    }
+
+    private compactRoute(route: OfficePoint[]): OfficePoint[] {
+      return route.filter((point, index) => {
+        const previous = route[index - 1];
+        return !previous || Phaser.Math.Distance.Between(previous.x, previous.y, point.x, point.y) > 6;
+      });
+    }
+
+    private drawRoutePreview(item: OfficePhaserBot, route: OfficePoint[], visible: boolean): void {
+      item.routeLine?.destroy();
+      item.destinationMarker?.destroy();
+      if (!visible) return;
+      const accent = statusColor(item.visual.state);
+      const line = this.add.graphics();
+      line.setDepth(6);
+      line.lineStyle(12, accent, .08);
+      for (let index = 1; index < route.length; index += 1) {
+        line.lineBetween(route[index - 1].x, route[index - 1].y, route[index].x, route[index].y);
+      }
+      line.lineStyle(3, accent, .48);
+      for (let index = 1; index < route.length; index += 1) {
+        line.lineBetween(route[index - 1].x, route[index - 1].y, route[index].x, route[index].y);
+      }
+      const destination = route[route.length - 1];
+      const marker = this.add.graphics();
+      marker.setDepth(7);
+      marker.lineStyle(3, accent, .54);
+      marker.strokeCircle(destination.x, destination.y + 10, 30);
+      marker.lineStyle(1, accent, .32);
+      marker.strokeCircle(destination.x, destination.y + 10, 42);
+      item.routeLine = line;
+      item.destinationMarker = marker;
+    }
+
+    private walkRoute(item: OfficePhaserBot, route: OfficePoint[], stateChanged: boolean, onComplete: () => void): void {
+      if (!item.unit) return;
+      if (route.length <= 1 || mediaReduceMotion.matches) {
+        item.unit.setPosition(item.homeX, item.homeY);
+        onComplete();
+        return;
+      }
+      let index = 1;
+      const step = () => {
+        if (!item.unit) return;
+        const target = route[index];
+        const segmentDistance = Phaser.Math.Distance.Between(item.unit.x, item.unit.y, target.x, target.y);
+        const pauseAtTaskDesk = item.destinationKey.startsWith("active")
+          && Math.abs(target.x - officeNavNodes.pickup.x) < 2
+          && Math.abs(target.y - officeNavNodes.pickup.y) < 2;
+        const dropAtException = item.destinationKey === "rest-error"
+          && Math.abs(target.x - officeNavNodes["alert-hub"].x) < 2
+          && Math.abs(target.y - officeNavNodes["alert-hub"].y) < 2;
+        this.tweens.add({
+          targets: item.unit,
+          x: target.x,
+          y: target.y,
+          duration: Math.max(stateChanged ? 260 : 160, (segmentDistance / officeRobotMoveSpeed) * 1000),
+          ease: "Linear",
+          onUpdate: () => {
+            if (!item.unit) return;
+            item.unit.rotation = Math.sin((this.pulse + item.seed * .01) * 8) * .01;
+            const baseScale = officeBotSpriteScale("moving");
+            const movingLeft = target.x < route[Math.max(0, index - 1)].x;
+            item.sprite?.setScale(movingLeft ? -baseScale : baseScale, baseScale);
+            this.drawMovingTrail(item, route[Math.max(0, index - 1)], target);
+            item.unit.setDepth(20 + item.unit.y / 10);
+            officeBotMotionMemory.set(item.bot.id, { x: item.unit.x, y: item.unit.y, state: item.visual.state });
+          },
+          onComplete: () => {
+            index += 1;
+            if (index >= route.length) {
+              onComplete();
+              return;
+            }
+            if (pauseAtTaskDesk) {
+              this.playPickupAction(item, step);
+              return;
+            }
+            if (dropAtException) {
+              item.carryingTask = false;
+              item.taskCrate?.setVisible(false);
+              this.playExceptionDropAction(item);
+              this.time.delayedCall(320, step);
+              return;
+            }
+            step();
+          }
+        });
+      };
+      step();
+    }
+
+    private playExceptionDropAction(item: OfficePhaserBot): void {
+      if (!item.unit) return;
+      const dropped = this.createTaskCrate();
+      dropped.setPosition(item.unit.x + 8, item.unit.y + 20);
+      dropped.setScale(.72);
+      dropped.setDepth(18 + dropped.y / 10);
+      const fx = this.add.graphics();
+      fx.setDepth(17 + dropped.y / 10);
+      fx.lineStyle(4, 0xff4d58, .76);
+      fx.strokeCircle(dropped.x, dropped.y + 8, 36);
+      fx.lineStyle(2, 0xff9aa0, .42);
+      fx.strokeCircle(dropped.x, dropped.y + 8, 52);
+      this.tweens.add({
+        targets: dropped,
+        alpha: 0,
+        scaleX: .45,
+        scaleY: .45,
+        duration: 900,
+        ease: "Sine.easeOut",
+        onComplete: () => dropped.destroy(true)
+      });
+      this.tweens.add({
+        targets: fx,
+        alpha: 0,
+        scaleX: 1.45,
+        scaleY: 1.45,
+        duration: 900,
+        ease: "Sine.easeOut",
+        onComplete: () => fx.destroy()
+      });
+    }
+
+    private playPickupAction(item: OfficePhaserBot, onComplete: () => void): void {
+      if (!item.unit) {
+        onComplete();
+        return;
+      }
+      item.carryingTask = true;
+      item.taskCrate?.setVisible(true);
+      item.taskCrate?.setAlpha(0);
+      item.taskCrate?.setPosition(0, 42);
+      item.taskCrate?.setScale(.35);
+      const ghostCrate = this.createTaskCrate();
+      ghostCrate.setPosition(officeNavNodes.pickup.x, officeNavNodes.pickup.y - 10);
+      ghostCrate.setScale(.92);
+      ghostCrate.setDepth(18 + ghostCrate.y / 10);
+      item.pickupGhostCrate?.destroy(true);
+      item.pickupGhostCrate = ghostCrate;
+      item.pickupFx?.destroy();
+      const fx = this.add.graphics();
+      fx.setDepth(18 + item.unit.y / 10);
+      fx.lineStyle(4, 0xf0bd58, .72);
+      fx.strokeCircle(item.unit.x, item.unit.y + 8, 34);
+      fx.lineStyle(2, 0x31f2cf, .52);
+      fx.strokeCircle(item.unit.x, item.unit.y + 8, 48);
+      fx.fillStyle(0xf0bd58, .34);
+      fx.fillCircle(item.unit.x, item.unit.y + 8, 6);
+      fx.lineStyle(3, 0xf0bd58, .5);
+      fx.lineBetween(officeNavNodes.pickup.x, officeNavNodes.pickup.y - 10, item.unit.x, item.unit.y + 18);
+      item.pickupFx = fx;
+      this.tweens.add({
+        targets: ghostCrate,
+        x: item.unit.x + 4,
+        y: item.unit.y + 30,
+        scaleX: .5,
+        scaleY: .5,
+        alpha: .12,
+        duration: 520,
+        ease: "Sine.easeInOut",
+        onComplete: () => {
+          ghostCrate.destroy(true);
+          if (item.pickupGhostCrate === ghostCrate) item.pickupGhostCrate = undefined;
+        }
+      });
+      this.tweens.add({
+        targets: item.taskCrate,
+        alpha: .92,
+        y: 24,
+        scaleX: .74,
+        scaleY: .74,
+        duration: 460,
+        ease: "Sine.easeOut"
+      });
+      this.tweens.add({
+        targets: fx,
+        alpha: 0,
+        scaleX: 1.4,
+        scaleY: 1.4,
+        duration: 620,
+        ease: "Sine.easeOut",
+        onComplete: () => {
+          fx.destroy();
+          if (item.pickupFx === fx) item.pickupFx = undefined;
+        }
+      });
+      item.signal?.setScale(1.4);
+      this.time.delayedCall(860, () => {
+        item.signal?.setScale(1);
+        onComplete();
+      });
+    }
+
+    private drawMovingTrail(item: OfficePhaserBot, from: OfficePoint, to: OfficePoint): void {
+      if (!item.unit || !item.trail) return;
+      const accent = statusColor(item.visual.state);
+      const angle = Phaser.Math.Angle.Between(from.x, from.y, to.x, to.y);
+      const tailDistance = 82;
+      const tail = {
+        x: item.unit.x - Math.cos(angle) * tailDistance,
+        y: item.unit.y - Math.sin(angle) * tailDistance
+      };
+      item.trail.clear();
+      item.trail.lineStyle(16, accent, .1);
+      item.trail.lineBetween(tail.x, tail.y, item.unit.x, item.unit.y);
+      item.trail.lineStyle(7, accent, .2);
+      item.trail.lineBetween(tail.x, tail.y, item.unit.x, item.unit.y);
+      item.trail.lineStyle(2, accent, .72);
+      item.trail.lineBetween(
+        item.unit.x - Math.cos(angle) * 36,
+        item.unit.y - Math.sin(angle) * 36,
+        item.unit.x,
+        item.unit.y
+      );
+    }
+
+    private createBubble(item: OfficePhaserBot): Phaser.GameObjects.Container {
+      const recent = logs.filter((entry) => entry.botId === item.bot.id).slice(-1)[0];
+      const displayState = officeBotDisplayState(item);
+      const text = !item.moving && item.visual.state === "busy" && recent ? recent.message : officeBotDisplayDetail(item);
+      const clipped = text.length > 18 ? `${text.slice(0, 17)}...` : text;
+      const container = this.add.container(0, 0);
+      const bg = this.add.graphics();
+      bg.fillStyle(0xffffff, .78);
+      bg.lineStyle(1, statusColor(displayState), .55);
+      bg.fillRoundedRect(-62, -22, 124, 34, 8);
+      bg.strokeRoundedRect(-62, -22, 124, 34, 8);
+      bg.fillTriangle(-6, 12, 6, 12, 0, 21);
+      const title = this.add.text(0, -17, officeBotDisplayLabel(item), {
+        fontFamily: "Menlo, monospace",
+        fontSize: "9px",
+        fontStyle: "700",
+        color: "#245947"
+      }).setOrigin(.5, .5);
+      const detail = this.add.text(0, 0, clipped, {
+        fontFamily: "Avenir Next, PingFang SC, sans-serif",
+        fontSize: "9px",
+        color: "#43574e",
+        align: "center",
+        wordWrap: { width: 106 }
+      }).setOrigin(.5, .5);
+      container.add([bg, title, detail]);
+      return container;
+    }
+  }
+
+  game = new Phaser.Game({
+    type: Phaser.AUTO,
+    parent,
+    backgroundColor: "transparent",
+    width: 1672,
+    height: 941,
+    scale: {
+      mode: Phaser.Scale.FIT,
+      parent,
+      width: 1672,
+      height: 941,
+      autoCenter: Phaser.Scale.CENTER_BOTH
+    },
+    render: {
+      antialias: true,
+      transparent: true,
+      powerPreference: "high-performance"
+    },
+    scene: OfficeScene
+  });
+
+  return {
+    refresh: (nextBots) => {
+      const scene = game?.scene.getScene("qft-office-runtime") as OfficeScene | undefined;
+      scene?.refreshBots(nextBots);
+    },
+    dispose: () => {
+      phaserBots.forEach((item) => {
+        if (!item.unit) return;
+        officeBotMotionMemory.set(item.bot.id, { x: item.unit.x, y: item.unit.y, state: item.visual.state });
+      });
+      game?.destroy(true);
+      game = null;
+    }
+  };
+}
+
+function mountOfficeAnimation(): void {
+  disposeOfficeAnimation();
+  const container = document.querySelector<HTMLElement>("#office-phaser-stage");
+  if (!container || activeView !== "console" || activeConsoleSection !== "bots" || consoleViewMode !== "animation") return;
+  officeAnimationRuntime = createOfficePhaserScene(container, snapshot.config.bots);
+}
+
+function isOfficeAnimationVisible(): boolean {
+  return activeView === "console" && activeConsoleSection === "bots" && consoleViewMode === "animation" && Boolean(document.querySelector("#office-phaser-stage"));
+}
+
+function refreshOfficeAnimationRuntime(): boolean {
+  if (!isOfficeAnimationVisible() || !officeAnimationRuntime) return false;
+  officeAnimationRuntime.refresh(snapshot.config.bots);
+  return true;
+}
+
+function renderAnimatedBotOffice(selectedBot: BotConfig | undefined): string {
+  const bots = officeAnimationBots(snapshot.config.bots);
+  if (snapshot.config.bots.length === 0) return `<div class="empty">前往配置页添加机器人。</div>`;
+  if (bots.length === 0) return `<div class="empty">启动机器人后，它会从入口进入休息区等待对话任务。</div>`;
+  const enabledCount = snapshot.config.bots.filter((bot) => bot.enabled).length;
+  const visualBots = bots.map((bot) => ({ bot, visual: botVisualState(bot), selected: selectedBot?.id === bot.id }));
+  const visibleSelectedBot = selectedBot && bots.some((bot) => bot.id === selectedBot.id) ? selectedBot : undefined;
+  const showHud = Boolean(visibleSelectedBot && animationHudOpenBotId === visibleSelectedBot.id);
+  return `
+    <div class="office-stage">
+      <div class="office-toolbar">
+        <div>
+          <strong>俯视动画模式 Beta</strong>
+          <small>Phaser 俯视运行地图，只读取 Snapshot、定时任务和日志，不改变调度。</small>
+        </div>
+        <div class="console-view-switch office-view-switch" role="group" aria-label="运行台视图">
+          <button type="button" class="${consoleViewMode === "list" ? "active" : ""}" data-console-view-mode="list">列表</button>
+          <button type="button" class="${consoleViewMode === "animation" ? "active" : ""}" data-console-view-mode="animation">动画 Beta</button>
+        </div>
+        <div class="office-live">
+          <span>${snapshot.activeTasks} running</span>
+          <span>${snapshot.queuedTasks} queued</span>
+          <span>${snapshot.connectedBotIds.length}/${enabledCount} online</span>
+        </div>
+      </div>
+      <div class="office-room office-room-3d">
+        <div id="office-phaser-stage" aria-label="Phaser 俯视机器人运行地图"></div>
+        <div class="office-3d-vignette"></div>
+        <div class="office-3d-status">
+          <strong>OPS FLOOR MAP</strong>
+          <span>${snapshot.capabilities.length} capabilities</span>
+          <span>${snapshot.activeScheduledTasks.length} scheduled active</span>
+        </div>
+        <div class="office-3d-legend">
+          <span class="idle">自检/待命</span>
+          <span class="busy">忙碌</span>
+          <span class="queued">任务入库</span>
+          <span class="error">异常</span>
+          <span class="sleeping">休息</span>
+        </div>
+        <div class="office-3d-bot-strip">
+          ${visualBots.map(({ bot, visual, selected }) => `
+            <button type="button" class="office-3d-chip ${visual.state} ${selected ? "selected" : ""}" data-select-bot="${escapeHtml(bot.id)}">
+              <strong>${escapeHtml(bot.name)}</strong>
+              <span>${escapeHtml(visual.label)}</span>
+            </button>
+          `).join("")}
+        </div>
+        ${showHud && visibleSelectedBot ? `<div class="office-3d-hud">
+          <button type="button" class="office-3d-hud-close" aria-label="关闭机器人详情" title="关闭详情" data-close-office-hud="${escapeHtml(visibleSelectedBot.id)}">×</button>
+          ${botWorkflowHud(visibleSelectedBot)}
+        </div>` : ""}
+      </div>
+    </div>`;
+}
+
+function builderDraftStatusLabel(status: BuilderDraft["status"]): string {
+  if (status === "published") return "已发布";
+  if (status === "applied") return "已应用";
+  if (status === "validated") return "已验证";
+  if (status === "failed") return "失败";
+  return "草稿";
+}
+
+function builderDraftKindLabel(kind: BuilderDraft["kind"]): string {
+  if (kind === "browser-skill") return "浏览器 Skill";
+  if (kind === "config") return "配置";
+  return "Skill";
+}
+
+function assistantDraftStatusLabel(status: SystemAssistantDraft["status"]): string {
+  if (status === "applied") return "已应用";
+  if (status === "failed") return "失败";
+  return "草稿";
+}
+
+function renderSystemAssistantLauncher(): string {
+  return `<button type="button" class="assistant-fab" id="open-system-assistant" title="打开系统问答助手" aria-label="打开系统问答助手"><span>AI</span><small>问答</small></button>`;
+}
+
+function renderSystemAssistant(): string {
+  const chat = systemAssistant.chats.find((item) => item.id === selectedAssistantChatId) ?? systemAssistant.chats[0];
+  if (chat && selectedAssistantChatId !== chat.id) selectedAssistantChatId = chat.id;
+  const messages = chat?.messages ?? [];
+  return `
+    <section class="assistant-popover" role="dialog" aria-modal="false" aria-labelledby="system-assistant-title">
+      <div class="assistant-popover-head">
+        <div>
+          <p class="eyebrow">SYSTEM Q&A / BETA</p>
+          <h2 id="system-assistant-title">系统问答助手 <span class="beta-badge">Beta</span></h2>
+          <small>配置查询、页面定位、故障排查和配置草稿生成</small>
+        </div>
+        <button type="button" class="ghost compact" id="close-system-assistant">关闭</button>
+      </div>
+      <div class="assistant-session-bar">
+        <button type="button" class="primary" id="assistant-new-chat">新建会话</button>
+        <div class="assistant-session-list">
+          ${systemAssistant.chats.map((item) => `
+            <button type="button" class="assistant-session ${item.id === selectedAssistantChatId ? "active" : ""}" data-assistant-chat-id="${escapeHtml(item.id)}">
+              <strong>${escapeHtml(item.title)}</strong>
+              <small>${item.messages.length} 条 / ${escapeHtml(new Date(item.updatedAt).toLocaleString())}</small>
+            </button>
+          `).join("") || `<span class="assistant-session-empty">暂无历史会话</span>`}
+        </div>
+      </div>
+      ${chat ? `<div class="assistant-session-detail">
+        <div>
+          <span>当前会话：${escapeHtml(chat.title)}</span>
+          <small>${chat.messages.length} 条消息 / 创建 ${escapeHtml(new Date(chat.createdAt).toLocaleString())}</small>
+        </div>
+        <button type="button" class="ghost danger" id="assistant-delete-chat" data-assistant-chat-id="${escapeHtml(chat.id)}" ${pendingAttr(`assistant-delete:${chat.id}`)}>清理会话</button>
+      </div>` : ""}
+      <div class="assistant-quick-actions">
+        <button type="button" data-assistant-prompt="当前系统有哪些 Bot、模型 Provider、OAuth scope、命令和定时任务？">当前配置</button>
+        <button type="button" data-assistant-prompt="飞书文档、多维表格或云盘读取失败，请按当前配置给排查步骤。">飞书排障</button>
+        <button type="button" data-assistant-prompt="浏览器后台能力登录、无头模式、Chrome 或扫码验证码问题，请给排查步骤。">浏览器排障</button>
+      </div>
+      <div class="assistant-messages">
+        ${messages.length ? messages.map((message) => `
+          <article class="builder-message ${message.role}">
+            <strong>${message.role === "user" ? "我" : "系统问答助手"}</strong>
+            <p>${escapeHtml(message.text).replace(/\n/g, "<br />")}</p>
+            ${(message.draftIds ?? []).length ? `<small>配置草稿：${message.draftIds!.map((id) => `<button type="button" class="link-button assistant-open-draft" data-draft-id="${escapeHtml(id)}">${escapeHtml(id)}</button>`).join(" ")}</small>` : ""}
+            ${(message.navigationActions ?? []).length ? `<div class="assistant-nav-actions">${message.navigationActions!.map((action) => `<button type="button" class="ghost assistant-nav-action" data-action-id="${escapeHtml(action.id)}">${escapeHtml(action.label)}</button>`).join("")}</div>` : ""}
+          </article>
+        `).join("") : `<div class="empty">问我当前配置、OAuth scope、Bot 命令、定时任务、模型 Provider，或贴一段错误让我排查。</div>`}
+      </div>
+      <form class="assistant-form" id="system-assistant-form">
+        <div class="assistant-input-wrap">
+          <textarea id="system-assistant-input" rows="3" placeholder="例如：当前有哪些 scope？为什么 base:record:read 失败？给测试 Bot 增加 im:message:create"></textarea>
+          <div class="assistant-input-meta">
+            <span>Enter 发送 / Shift+Enter 换行</span>
+            <span>配置修改会先生成草稿</span>
+          </div>
+        </div>
+        <button type="submit" class="assistant-send" ${pendingAttr("system-assistant")}>${actionPending("system-assistant") ? "处理中" : "发送"}</button>
+      </form>
+      <div class="assistant-popover-foot">
+        <div>
+          ${lastAssistantDraft ? `<button type="button" class="link-button assistant-open-draft" data-draft-id="${escapeHtml(lastAssistantDraft.id)}">查看最近草稿</button>` : `<small>Claude 内核负责分析，配置修改仍先生成独立草稿。</small>`}
+        </div>
+        <button type="button" class="ghost" id="refresh-system-assistant" ${pendingAttr("system-assistant-refresh")}>刷新状态</button>
+      </div>
+      ${lastAssistantDraft ? renderSystemAssistantDraft(lastAssistantDraft) : ""}
+    </section>
+  `;
+}
+
+function renderSystemAssistantDraft(draft: SystemAssistantDraft): string {
+  return `
+    <section class="assistant-draft">
+      <div class="panel-title"><span>CONFIG DRAFT</span><small>${assistantDraftStatusLabel(draft.status)}</small></div>
+      <h3>${escapeHtml(draft.title)}</h3>
+      <ul>
+        ${draft.changes.map((change) => `<li>${escapeHtml(change.summary)}</li>`).join("")}
+      </ul>
+      ${draft.riskNotes.length ? `<div class="notice">${draft.riskNotes.map(escapeHtml).join("；")}</div>` : ""}
+      <div class="row-actions">
+        <button type="button" class="assistant-apply-config" data-draft-id="${escapeHtml(draft.id)}" ${draft.status !== "draft" ? "disabled" : ""} ${pendingAttr(`assistant-apply:${draft.id}`)}>应用配置草稿</button>
+      </div>
+    </section>
+  `;
+}
+
+function authFlowOptions(selected: BrowserAgentAuthenticationFlow): string {
+  const options: Array<{ value: BrowserAgentAuthenticationFlow; label: string }> = [
+    { value: "external-wait", label: "扫码 / OAuth / SSO / 外部认证" },
+    { value: "credential-login", label: "账号密码" },
+    { value: "captcha-assisted", label: "账号密码 + 当前页验证码" },
+    { value: "otp-assisted", label: "短信码 / OTP / MFA" },
+    { value: "manual-input", label: "人工输入" },
+    { value: "none", label: "无需登录" },
+    { value: "custom", label: "自定义" }
+  ];
+  return options.map((option) => `<option value="${option.value}" ${selected === option.value ? "selected" : ""}>${escapeHtml(option.label)}</option>`).join("");
+}
+
+function builderDraftMatchesMode(draft: BuilderState["drafts"][number], mode: typeof builderMode): boolean {
+  if (mode === "config") return draft.kind === "config";
+  if (mode === "create-browser") return draft.kind === "browser-skill" && !draft.title.startsWith("修改");
+  if (mode === "revise-browser") return draft.kind === "browser-skill" && draft.title.startsWith("修改");
+  if (mode === "revise-skill") return draft.kind === "skill" && draft.title.startsWith("修改");
+  return draft.kind === "skill" && !draft.title.startsWith("修改");
+}
+
+function builderTargetSkills(mode: typeof builderMode, skills: RuntimeSnapshot["skills"]): RuntimeSnapshot["skills"] {
+  if (mode === "revise-browser") return skills.filter((skill) => skill.hasBrowserWorkflow);
+  if (mode === "revise-skill") return skills;
+  return [];
+}
+
+function renderBuilderWorkspacePanel(mode: typeof builderMode, selectedSkill: RuntimeSnapshot["skills"][number] | undefined, modeScope: string): string {
+  if (mode === "create-browser") {
+    return `
+      <div class="panel-title"><span>NEW BROWSER WORKFLOW KIT</span><small>结构化创建</small></div>
+      <form id="browser-skill-builder-form" class="builder-browser-form">
+        <label><span>Skill 名称</span><input name="builderSkillName" placeholder="客户 OMS 助手" /></label>
+        <label><span>入口 URL</span><input name="builderStartUrl" type="url" placeholder="https://example.com/login" /></label>
+        <label><span>认证方式</span><select name="builderAuthFlow">${authFlowOptions("captcha-assisted")}</select></label>
+        <label><span>系统类型</span><input name="builderSystemType" placeholder="OMS / CRM / ERP / 政务查询 / 客户后台" /></label>
+        <label><span>典型任务</span><textarea name="builderGoals" rows="3" placeholder="每行一个任务，例如：查询会员信息&#10;导出订单报表"></textarea></label>
+        <label><span>敏感动作</span><textarea name="builderSensitiveActions" rows="3" placeholder="提交&#10;保存&#10;删除&#10;导出敏感数据"></textarea></label>
+        <div class="field-row">
+          <label><span>允许探索时尝试可见托管 Chrome</span><select name="builderAllowManaged"><option value="true">允许</option><option value="false">不允许</option></select></label>
+          <label><span>操作过程视频</span><select name="builderSendVideo"><option value="true">默认发送</option><option value="false">默认不发送</option></select></label>
+        </div>
+        <button type="submit" class="primary" ${pendingAttr("builder-browser-skill")}>${actionPending("builder-browser-skill") ? "创建中" : "创建 Browser Workflow Kit 草稿"}</button>
+      </form>
+    `;
+  }
+  const title = mode === "create-skill" ? "NEW SKILL"
+    : mode === "revise-skill" ? "REVISE SKILL"
+      : mode === "revise-browser" ? "REVISE BROWSER WORKFLOW KIT" : "CONFIG CHANGE";
+  const subtitle = mode === "create-skill" ? "指令层"
+    : mode === "revise-skill" ? "指令修订"
+      : mode === "revise-browser" ? "契约修订" : "配置草稿";
+  const target = selectedSkill ? `${selectedSkill.name} / ${skillSourceLabel(selectedSkill.source)}` : "未选择目标";
+  const rows = mode === "create-skill"
+    ? ["在中间对话描述 Skill 要解决的问题", "说明 knowledge / references 的使用边界", "生成草稿后在 Review & Actions 审核文件"]
+    : mode === "revise-skill"
+      ? [`目标：${target}`, "只会生成 SKILL.md、knowledge/、references/、scripts/ 相关修订", "不会修改 browser-workflow.json；浏览器契约请切到修改 Browser Workflow Kit"]
+      : mode === "revise-browser"
+        ? [`目标：${target}`, "只会生成 browser-workflow.json 和契约修订记录", "认证 flow、触发词、排除触发词、敏感动作和模式评估都在这里处理"]
+        : ["在中间对话说明要改哪个 Bot 或系统项", "当前支持 OAuth scope、Skill 授权、命令和定时任务草稿", "应用配置前会再次确认，并重新初始化 Runtime"];
+  return `
+    <div class="panel-title"><span>${title}</span><small>${subtitle}</small></div>
+    <div class="builder-context-panel">
+      <strong>${escapeHtml(modeScope)}</strong>
+      <div class="builder-context-steps">
+        ${rows.map((row, index) => `<span><b>${index + 1}</b>${escapeHtml(row)}</span>`).join("")}
+      </div>
+    </div>
+  `;
+}
+
+function renderBuilder(): string {
+  const chat = builder.chats.find((item) => item.id === selectedBuilderChatId) ?? builder.chats[0];
+  if (chat && selectedBuilderChatId !== chat.id) selectedBuilderChatId = chat.id;
+  const drafts = builder.drafts;
+  const skills = snapshot.skills;
+  const isRevisionMode = builderMode === "revise-skill" || builderMode === "revise-browser";
+  const targetSkills = builderTargetSkills(builderMode, skills);
+  if (isRevisionMode && (!selectedBuilderSkillName || !targetSkills.some((skill) => skill.name === selectedBuilderSkillName))) {
+    selectedBuilderSkillName = targetSkills[0]?.name ?? "";
+  }
+  const selectedSkill = targetSkills.find((skill) => skill.name === selectedBuilderSkillName);
+  const selectedSkillSource = selectedSkill ? skillSourceLabel(selectedSkill.source) : "";
+  const modeDrafts = drafts.filter((draft) => builderDraftMatchesMode(draft, builderMode));
+  const activeBuilderDraft = lastBuilderDraft && builderDraftMatchesMode(lastBuilderDraft, builderMode) ? lastBuilderDraft : null;
+  const modeHint = builderMode === "revise-skill"
+    ? selectedSkill ? `修改 Skill 指令层：${selectedSkill.name}，来源：${selectedSkillSource}。` : "请选择一个已有 Skill 作为修改目标。"
+    : builderMode === "revise-browser"
+      ? selectedSkill ? `修改 Browser Workflow Kit 契约层：${selectedSkill.name}，来源：${selectedSkillSource}。` : "请选择一个包含 browser-workflow.json 的 Skill。"
+      : builderMode === "config" ? "生成 Bot 配置变更草稿。" : builderMode === "create-skill" ? "新建普通 Skill 指令草稿。" : "新建 Browser Workflow Kit 浏览器能力草稿。";
+  const modeScope = builderMode === "revise-skill"
+    ? "只改 SKILL.md、knowledge/、references/ 或受控 scripts/；不改 browser-workflow.json。"
+    : builderMode === "revise-browser"
+      ? "只改 browser-workflow.json 与 BWK 修订记录；认证、触发边界、敏感动作、浏览器模式都在这里。"
+      : builderMode === "create-skill" ? "适合知识问答、文本处理、规则说明、工具使用指令，不包含浏览器认证契约。"
+        : builderMode === "create-browser" ? "适合后台系统、认证登录、页面操作、触发边界和认证探索 Loop。" : "适合 OAuth scope、命令、定时任务和 Bot 授权变更。";
+  const chatPlaceholder = builderMode === "revise-skill"
+    ? "例如：补充回答时必须说明适用边界，增加排障步骤，并要求引用 knowledge 来源。"
+    : builderMode === "revise-browser"
+      ? "例如：认证改成验证码登录，增加触发词「订单查询」，敏感动作加入「导出客户数据」。"
+      : builderMode === "config" ? "例如：给测试 Bot 增加 base:record:read，并创建 /oms 命令调用 yld365-oms-assistant。"
+        : builderMode === "create-skill" ? "例如：创建一个售后知识问答 Skill，先查 knowledge，再结合外部标准说明。" : "例如：我要给 https://example.com/login 做一个后台助手，账号密码验证码登录，默认无头，必要时允许可见 Chrome 探索。";
+  const builderModeGroups = [
+    {
+      title: "新建",
+      items: [
+        { id: "create-skill", label: "新建 Skill", detail: "指令 / 知识 / 工具说明" },
+        { id: "create-browser", label: "新建 Browser Workflow Kit", detail: "浏览器认证 / 触发 / 操作契约" }
+      ]
+    },
+    {
+      title: "修改",
+      items: [
+        { id: "revise-skill", label: "修改 Skill", detail: "不改 browser-workflow.json" },
+        { id: "revise-browser", label: "修改 Browser Workflow Kit", detail: "只改浏览器契约层" }
+      ]
+    },
+    { title: "配置", items: [{ id: "config", label: "配置变更", detail: "Bot scope / 命令 / 定时任务" }] }
+  ] as const;
+  const targetLabel = builderMode === "revise-browser" ? "Browser Workflow Kit 目标"
+    : builderMode === "revise-skill" ? "Skill 目标"
+      : builderMode === "create-browser" ? "创建目标" : builderMode === "create-skill" ? "创建目标" : "配置目标";
+  const targetSummary = builderMode === "revise-browser"
+    ? selectedSkill ? `${skillSourceLabel(selectedSkill.source)} / 已检测到 browser-workflow.json / ${selectedSkill.description || "无描述"}` : "暂无可修改 Browser Workflow Kit；请先新建或导入包含 browser-workflow.json 的 Skill。"
+    : builderMode === "revise-skill"
+      ? selectedSkill ? `${skillSourceLabel(selectedSkill.source)} / ${selectedSkill.hasBrowserWorkflow ? "同时包含 BWK" : "仅 Skill 指令层"} / ${selectedSkill.description || "无描述"}` : "暂无可修改 Skill。"
+      : builderMode === "create-browser" ? "右侧显示 Browser Workflow Kit 结构化表单；无需选择已有目标。"
+        : builderMode === "create-skill" ? "通过中间对话新建 Skill 指令层草稿；无需选择已有目标。" : "通过中间对话生成 Bot 配置变更草稿；无需选择 Skill。";
+  return `
+    <section class="builder-layout">
+      <div class="panel builder-target-panel">
+        <div class="panel-title"><span>BUILD TARGET <span class="beta-badge">Beta</span></span><small>${builderMode}</small></div>
+        <div class="builder-mode-list">
+          ${builderModeGroups.map((group) => `
+            <div class="builder-mode-group">
+              <span>${group.title}</span>
+              ${group.items.map((item) => `
+                <button type="button" class="builder-mode ${builderMode === item.id ? "active" : ""}" data-builder-mode="${item.id}">
+                  <strong>${item.label}</strong>
+                  <small>${item.detail}</small>
+                </button>
+              `).join("")}
+            </div>
+          `).join("")}
+        </div>
+        ${isRevisionMode ? `
+          <label class="builder-target-select">
+            <span>${escapeHtml(targetLabel)}</span>
+            <select id="builder-target-skill" ${targetSkills.length ? "" : "disabled"}>
+              ${targetSkills.map((skill) => `<option value="${escapeHtml(skill.name)}" ${selectedSkill?.name === skill.name ? "selected" : ""}>${escapeHtml(skill.name)} / ${escapeHtml(skillSourceLabel(skill.source))}${skill.hasBrowserWorkflow ? " / BWK" : ""}</option>`).join("")}
+            </select>
+            <small>${escapeHtml(targetSummary)}</small>
+          </label>
+        ` : `
+          <div class="builder-target-select muted">
+            <span>${escapeHtml(targetLabel)}</span>
+            <small>${escapeHtml(targetSummary)}</small>
+          </div>
+        `}
+        <div class="builder-target-summary">
+          <strong>${escapeHtml(modeHint)}</strong>
+          <small>${escapeHtml(modeScope)}</small>
+          <small>所有输出仍先进入草稿；外部导入来源会在受管本地副本上形成修订，发布或应用前需要再次确认。</small>
+        </div>
+      </div>
+      <div class="panel builder-chat-panel">
+        <div class="panel-title"><span>CONVERSATION</span><small>${escapeHtml(modeHint)}</small></div>
+        <div class="builder-session-bar">
+          <button type="button" class="primary" id="builder-new-chat">新建会话</button>
+          <div class="builder-session-list">
+            ${builder.chats.map((item) => `
+              <button type="button" class="builder-session ${item.id === selectedBuilderChatId ? "active" : ""}" data-builder-chat-id="${escapeHtml(item.id)}">
+                <strong>${escapeHtml(item.title)}</strong>
+                <small>${item.messages.length} 条 / ${escapeHtml(new Date(item.updatedAt).toLocaleString())}</small>
+              </button>
+            `).join("") || `<span class="builder-session-empty">暂无历史会话</span>`}
+          </div>
+        </div>
+        ${chat ? `<div class="builder-session-detail">
+          <span>当前会话：${escapeHtml(chat.title)}</span>
+          <small>${chat.messages.length} 条消息 / 创建 ${escapeHtml(new Date(chat.createdAt).toLocaleString())}</small>
+        </div>` : ""}
+        <div class="builder-chat-messages">
+          ${(chat?.messages ?? []).map((message) => `
+            <article class="builder-message ${escapeHtml(message.role)}">
+              <strong>${message.role === "user" ? "你" : message.role === "assistant" ? "能力工厂" : "系统"}</strong>
+              <pre>${escapeHtml(message.text)}</pre>
+              ${(message.draftIds ?? []).length ? `<small>草稿：${message.draftIds!.map((id) => `<button type="button" class="link-button builder-open-draft" data-draft-id="${escapeHtml(id)}">${escapeHtml(id)}</button>`).join(" ")}</small>` : ""}
+            </article>`).join("") || `<div class="empty">先在左侧选择目标，再用对话创建或修改能力。所有变更都会先成为草稿，确认后才落盘。</div>`}
+        </div>
+        <form id="builder-chat-form" class="builder-chat-form">
+          <textarea id="builder-chat-input" rows="4" placeholder="${escapeHtml(chatPlaceholder)}"></textarea>
+          <button type="submit" class="primary" ${pendingAttr("builder-chat")}>${actionPending("builder-chat") ? "生成中" : "发送并生成草稿"}</button>
+        </form>
+      </div>
+      <div class="panel builder-create-panel">
+        ${renderBuilderWorkspacePanel(builderMode, selectedSkill, modeScope)}
+      </div>
+      <div class="panel builder-drafts-panel">
+        <div class="panel-title"><span>DRAFT QUEUE</span><small>${modeDrafts.length} / ${drafts.length} drafts</small></div>
+        <div class="builder-draft-list">
+          ${modeDrafts.map((draft) => `
+            <button type="button" class="builder-draft-row ${activeBuilderDraft?.id === draft.id ? "active" : ""}" data-draft-id="${escapeHtml(draft.id)}">
+              <strong>${escapeHtml(draft.title)}</strong>
+              <small>${escapeHtml(builderDraftKindLabel(draft.kind))} / ${escapeHtml(builderDraftStatusLabel(draft.status))}</small>
+              <span>${escapeHtml(draft.summary)}</span>
+              <time>${escapeHtml(new Date(draft.updatedAt).toLocaleString())}</time>
+            </button>`).join("") || `<div class="empty">当前目标下暂无草稿。</div>`}
+        </div>
+      </div>
+      <div class="panel builder-detail">
+        <div class="panel-title"><span>REVIEW FLOW</span><small>${activeBuilderDraft ? builderDraftKindLabel(activeBuilderDraft.kind) : builderMode}</small></div>
+        <div class="builder-review-entry">
+          <strong>${activeBuilderDraft ? escapeHtml(activeBuilderDraft.title) : "等待草稿"}</strong>
+          <p>${activeBuilderDraft ? escapeHtml(activeBuilderDraft.summary) : "草稿审核、文件差异、认证探索和发布动作会在大弹窗中完成，避免塞在右侧小区域。点击草稿队列中的任意草稿打开审核窗口。"}</p>
+          ${activeBuilderDraft ? `<button type="button" class="primary builder-open-draft" data-draft-id="${escapeHtml(activeBuilderDraft.id)}">打开大审核窗口</button>` : ""}
+        </div>
+      </div>
+    </section>
+  `;
+}
+
+function renderBuilderReviewModal(draft: BuilderDraft): string {
+  return `<div class="modal-backdrop builder-review-backdrop" id="builder-review-backdrop">
+    <section class="release-modal builder-review-modal" role="dialog" aria-modal="true" aria-labelledby="builder-review-title">
+      <div class="release-modal-header">
+        <div>
+          <p class="eyebrow">BUILD REVIEW / ${escapeHtml(builderDraftKindLabel(draft.kind))}</p>
+          <h2 id="builder-review-title">${escapeHtml(draft.title)}</h2>
+        </div>
+        <button class="ghost" id="close-builder-review">关闭</button>
+      </div>
+      <div class="builder-review-content">
+        ${renderBuilderDraftDetail(draft)}
+      </div>
+    </section>
+  </div>`;
+}
+
+function renderBuilderDraftDetail(draft: BuilderDraft): string {
+  const files = "files" in draft ? draft.files : [];
+  return `
+    <div class="builder-detail-head">
+      <strong>${escapeHtml(draft.title)}</strong>
+      <small>${escapeHtml(draft.id)} / ${escapeHtml(builderDraftStatusLabel(draft.status))}</small>
+      <p>${escapeHtml(draft.summary)}</p>
+    </div>
+    ${draft.kind === "config" ? `
+      <div class="builder-change-list">
+        ${draft.changes.map((change) => `<article class="builder-change ${escapeHtml(change.risk)}"><strong>${escapeHtml(change.summary)}</strong><small>${escapeHtml(change.type)} / risk: ${escapeHtml(change.risk)}</small><pre>${escapeHtml(JSON.stringify(change.payload, null, 2))}</pre></article>`).join("")}
+      </div>
+      <button type="button" class="primary builder-apply-config" data-draft-id="${escapeHtml(draft.id)}" ${pendingAttr(`builder-apply:${draft.id}`, draft.status === "applied")}>${draft.status === "applied" ? "已应用" : actionPending(`builder-apply:${draft.id}`) ? "应用中" : "确认应用配置草稿"}</button>
+    ` : `
+      <div class="builder-file-list">
+        ${files.map((file) => `<details class="builder-file" ${file.path === "browser-workflow.json" || file.path === "SKILL.md" ? "open" : ""}><summary>${escapeHtml(file.path)}</summary><pre>${escapeHtml(file.content)}</pre></details>`).join("")}
+      </div>
+      ${draft.kind === "browser-skill" ? renderAuthExplorationControls(draft) : ""}
+      <button type="button" class="primary builder-publish-skill" data-draft-id="${escapeHtml(draft.id)}" ${pendingAttr(`builder-publish:${draft.id}`, draft.status === "published")}>${draft.status === "published" ? "已发布" : actionPending(`builder-publish:${draft.id}`) ? "发布中" : "发布到本地 Skill 市场"}</button>
+    `}
+  `;
+}
+
+function renderAuthExplorationControls(draft: BuilderDraft): string {
+  if (draft.kind !== "browser-skill") return "";
+  const report = draft.authExploration ?? (lastAuthExplorationReport?.draftId === draft.id ? lastAuthExplorationReport : null);
+  return `
+    <div class="builder-auth-loop">
+      <div>
+        <strong>认证探索 Loop</strong>
+        <small>先测试 isolated 无头，用户允许时再交叉测试 managed-browser；认证信息不会写入 Skill 文件。</small>
+      </div>
+      <div class="field-row">
+        <label><span>执行真实探索</span><select id="builder-auth-execute"><option value="false">只生成探索计划</option><option value="true">执行 Browser Agent 探索</option></select></label>
+        <label><span>允许 managed-browser</span><select id="builder-auth-managed"><option value="true">允许</option><option value="false">不允许</option></select></label>
+        <label><span>认证信息模式</span><select id="builder-auth-credentials"><option value="manual">人工配合</option><option value="provided">当次提供</option><option value="none">无需凭据</option></select></label>
+      </div>
+      <button type="button" class="ghost builder-run-auth-loop" data-draft-id="${escapeHtml(draft.id)}" ${pendingAttr(`builder-auth:${draft.id}`)}>${actionPending(`builder-auth:${draft.id}`) ? "探索中" : "运行认证探索 Loop"}</button>
+      ${report ? `
+        <article class="builder-auth-report">
+          <strong>${escapeHtml(report.assessment.reason)}</strong>
+          <small>推荐模式：${escapeHtml(report.assessment.recommendedMode)} / 无头可用：${report.assessment.headlessSupported === null ? "未确认" : report.assessment.headlessSupported ? "是" : "否"} / 需要可见：${report.assessment.requiresVisibleBrowser ? "是" : "否"}</small>
+          ${report.attempts.map((attempt) => `<pre>${escapeHtml(`${attempt.browserMode} / ${attempt.status} / ${attempt.classification ?? "unknown"}\n${attempt.summary}`)}</pre>`).join("")}
+        </article>
+      ` : ""}
+    </div>
+  `;
+}
+
 function renderConsole(): string {
-  const selectedBot = snapshot.config.bots.find((bot) => bot.id === selectedBotId) ?? snapshot.config.bots[0];
-  if (selectedBot && selectedBotId !== selectedBot.id) selectedBotId = selectedBot.id;
+  const explicitSelectedBot = snapshot.config.bots.find((bot) => bot.id === selectedBotId);
+  const shouldAutoSelectBot = activeConsoleSection !== "bots" || consoleViewMode !== "animation";
+  const selectedBot = explicitSelectedBot ?? (shouldAutoSelectBot ? snapshot.config.bots[0] : undefined);
+  if (selectedBot && selectedBotId !== selectedBot.id && shouldAutoSelectBot) selectedBotId = selectedBot.id;
   const botLogs = selectedBot
     ? logs.filter((entry) => entry.botId === selectedBot.id && (logLevel === "all" || entry.level === logLevel))
     : [];
+  if (consoleViewMode === "animation" && activeConsoleSection === "bots") {
+    return `
+      <section class="workspace console-animation-workspace">
+        <div class="panel skill-panel page-tab-panel active">
+          ${renderAnimatedBotOffice(explicitSelectedBot)}
+        </div>
+      </section>
+    `;
+  }
   return `
     <section class="metrics">
       <article><span>在线机器人</span><strong>${statusDot(snapshot.connectedBotIds.length > 0)}${snapshot.connectedBotIds.length}/${snapshot.config.bots.filter((bot) => bot.enabled).length}</strong></article>
@@ -1974,27 +4669,42 @@ function renderConsole(): string {
     </section>
     <section class="workspace">
       <div class="panel skill-panel page-tab-panel ${activeConsoleSection === "bots" ? "active" : ""}">
-        <div class="panel-title"><span>BOT REGISTRY</span><small>${snapshot.config.bots.length} configured</small></div>
-        <div class="skill-list bot-registry">
-          ${snapshot.config.bots.map((bot) => `
+        <div class="panel-title console-registry-title">
+          <span>BOT REGISTRY</span>
+          <div class="console-view-switch" role="group" aria-label="运行台视图">
+            <button type="button" class="${consoleViewMode === "list" ? "active" : ""}" data-console-view-mode="list">列表</button>
+            <button type="button" class="${consoleViewMode === "animation" ? "active" : ""}" data-console-view-mode="animation">动画 Beta</button>
+          </div>
+          <small>${snapshot.config.bots.length} configured</small>
+        </div>
+        ${consoleViewMode === "animation" ? renderAnimatedBotOffice(explicitSelectedBot) : `<div class="skill-list bot-registry">
+          ${snapshot.config.bots.map((bot) => {
+            const visual = botVisualState(bot);
+            return `
             <div class="skill bot-runtime-card ${selectedBot?.id === bot.id ? "selected" : ""}" data-select-bot="${escapeHtml(bot.id)}">
               <div class="skill-glyph">${escapeHtml(bot.name.slice(0, 2).toUpperCase())}</div>
               <div class="bot-runtime-main">
-                <strong>${statusDot(snapshot.connectedBotIds.includes(bot.id))}${escapeHtml(bot.name)}</strong>
-                <p>${bot.skillNames.length} 个 Skill / ${bot.capabilityRefs?.filter((ref) => ref.enabled).length ?? 0} 个能力引用 / ${snapshot.runningBotIds.includes(bot.id) ? "监听中" : botCanStart(bot) ? "未启动" : botStartBlockReason(bot)}</p>
+                <div class="bot-runtime-head">
+                  <strong>${statusDot(snapshot.connectedBotIds.includes(bot.id))}${escapeHtml(bot.name)}</strong>
+                  <span class="state-badge ${escapeHtml(visual.state)}">${escapeHtml(visual.label)}</span>
+                </div>
+                <p>${bot.skillNames.length} 个 Skill / ${bot.capabilityRefs?.filter((ref) => ref.enabled).length ?? 0} 个能力引用</p>
+                <small>${escapeHtml(visual.detail)}</small>
               </div>
               <div class="scheduled-task-list-actions bot-runtime-actions">
                 ${snapshot.runningBotIds.includes(bot.id) && (bot.provider ?? "lark") === "lark"
                   ? `<button class="ghost bot-action bot-action-muted bot-backfill" data-id="${escapeHtml(bot.id)}">补处理历史 Beta</button>`
                   : ""}
                 <button class="ghost bot-action bot-action-link bot-logs" data-id="${escapeHtml(bot.id)}">日志</button>
-                <button class="ghost bot-action bot-action-link bot-chats" data-id="${escapeHtml(bot.id)}">对话</button>
+                <button class="ghost bot-action bot-action-link bot-local-chat" data-id="${escapeHtml(bot.id)}">本地直聊</button>
+                <button class="ghost bot-action bot-action-link bot-chats" data-id="${escapeHtml(bot.id)}">飞书对话</button>
                 ${snapshot.runningBotIds.includes(bot.id)
                   ? `<button class="danger bot-action bot-action-danger bot-stop" data-id="${escapeHtml(bot.id)}">停止</button>`
                   : `<button class="primary bot-action bot-action-main bot-start" data-id="${escapeHtml(bot.id)}" ${botCanStart(bot) ? "" : "disabled"} title="${escapeHtml(botCanStart(bot) ? "启动监听" : botStartBlockReason(bot))}">启动</button>`}
               </div>
-            </div>`).join("") || `<div class="empty">前往配置页添加机器人。</div>`}
-        </div>
+            </div>`;
+          }).join("") || `<div class="empty">前往配置页添加机器人。</div>`}
+        </div>`}
       </div>
       <div class="panel log-panel page-tab-panel ${activeConsoleSection === "botLogs" ? "active" : ""}">
         <div class="panel-title log-title">
@@ -2022,13 +4732,23 @@ function renderConsole(): string {
       </div>
       <div class="panel log-panel page-tab-panel ${activeConsoleSection === "botChats" ? "active" : ""}">
         <div class="panel-title log-title">
-          <span>${selectedBot ? `${escapeHtml(selectedBot.name)} 的对话` : "Bot 对话"}</span>
+          <span>${selectedBot ? `${escapeHtml(selectedBot.name)} 的飞书对话` : "Bot 飞书对话"}</span>
           <div class="log-controls">
             <button type="button" class="ghost compact back-console-bots">返回机器人</button>
             <small>bot identity / local session timeline</small>
           </div>
         </div>
         ${renderLarkChatPanel(selectedBot)}
+      </div>
+      <div class="panel log-panel page-tab-panel ${activeConsoleSection === "botLocalChat" ? "active" : ""}">
+        <div class="panel-title log-title">
+          <span>${selectedBot ? `${escapeHtml(selectedBot.name)} 的本地直聊` : "Bot 本地直聊"}</span>
+          <div class="log-controls">
+            <button type="button" class="ghost compact back-console-bots">返回机器人</button>
+            <small>local direct chat / bot runtime</small>
+          </div>
+        </div>
+        ${renderLocalBotChatPanel(selectedBot)}
       </div>
     </section>
   `;
@@ -2502,28 +5222,96 @@ function scheduledTaskDeliveryValue(bot: BotConfig, value: string): string {
   return route?.chatId.trim() || raw;
 }
 
+function modelProviderStatus(provider: ModelProviderConfig): { label: string; className: string; detail: string } {
+  if (!provider.enabled) return { label: "已停用", className: "disabled", detail: "不会参与模型调度" };
+  const missing = [!provider.baseUrl && "Base URL", !provider.model && "模型", !provider.apiKey && "API Key"].filter(Boolean);
+  if (missing.length > 0) return { label: "待补充", className: "warning", detail: `缺少 ${missing.join("、")}` };
+  return { label: "可用", className: "ready", detail: provider.multimodalEnabled ? "文本 / 多模态" : "文本" };
+}
+
 function renderModelProviderRows(c: AppConfig): string {
   const providers = modelProviders(c);
   return `<div class="model-provider-list">
-    ${providers.map((provider, index) => `
-      <article class="model-provider-row">
-        <div class="model-provider-row-head">
-          <strong>${escapeHtml(provider.name || `Provider ${index + 1}`)}</strong>
-          <button type="button" class="danger compact remove-model-provider" data-index="${index}" ${providers.length <= 1 ? "disabled" : ""}>删除</button>
+    ${providers.map((provider, index) => {
+      const status = modelProviderStatus(provider);
+      return `<button type="button" class="model-provider-list-row" data-edit-model-provider="${index}">
+        <span class="model-provider-list-icon">${escapeHtml(provider.name.trim().slice(0, 2).toUpperCase() || `P${index + 1}`)}</span>
+        <span class="model-provider-list-main">
+          <span class="model-provider-list-title"><strong>${escapeHtml(provider.name || `Provider ${index + 1}`)}</strong><em class="model-provider-status ${status.className}">${status.label}</em></span>
+          <small>${escapeHtml(provider.id)} · ${provider.compatibilityMode === "openai" ? "OpenAI-compatible" : "Anthropic-compatible"} · ${escapeHtml(provider.model || "未配置模型")}</small>
+        </span>
+        <span class="model-provider-list-meta"><small>${escapeHtml(status.detail)}</small><span>编辑</span></span>
+      </button>`;
+    }).join("")}
+  </div>`;
+}
+
+function providerForEditor(): ModelProviderConfig {
+  const providers = modelProviders(snapshot.config);
+  if (editingModelProviderIndex !== "new" && editingModelProviderIndex !== null && providers[editingModelProviderIndex]) {
+    return providers[editingModelProviderIndex];
+  }
+  const index = providers.length;
+  return {
+    id: `provider-${index + 1}`,
+    name: `Provider ${index + 1}`,
+    enabled: true,
+    baseUrl: "",
+    model: "",
+    apiKey: "",
+    apiKeyEnv: "ANTHROPIC_AUTH_TOKEN",
+    compatibilityMode: "anthropic",
+    multimodalEnabled: true
+  };
+}
+
+function renderModelProviderEditor(): string {
+  const provider = providerForEditor();
+  const isNew = editingModelProviderIndex === "new";
+  const providers = modelProviders(snapshot.config);
+  return `<div class="modal-backdrop" id="model-provider-editor-backdrop">
+    <section class="release-modal model-provider-modal" role="dialog" aria-modal="true" aria-labelledby="model-provider-editor-title">
+      <div class="release-modal-header">
+        <div>
+          <p class="eyebrow">MODEL PROVIDER</p>
+          <h2 id="model-provider-editor-title">${isNew ? "新增模型 Provider" : escapeHtml(provider.name || "编辑模型 Provider")}</h2>
         </div>
-        <div class="model-provider-grid">
-          <label><span>Provider ID</span><input name="modelProviderId" value="${escapeHtml(provider.id)}" placeholder="provider-${index + 1}" /></label>
-          <label><span>Provider 名称${helpButton("providerName")}</span><input name="modelProviderName" value="${escapeHtml(provider.name)}" placeholder="Claude Compatible" /></label>
-          <label><span>启用</span><select name="modelProviderEnabled"><option value="true" ${provider.enabled ? "selected" : ""}>启用</option><option value="false" ${!provider.enabled ? "selected" : ""}>停用</option></select></label>
-          <label class="command-wide"><span>Claude Base URL${helpButton("baseUrl")}</span><input name="modelProviderBaseUrl" type="url" value="${escapeHtml(provider.baseUrl)}" placeholder="服务商提供的 Claude / Anthropic 兼容地址" /></label>
-          <label><span>模型${helpButton("model")}</span><input name="modelProviderModel" value="${escapeHtml(provider.model)}" /></label>
-          <label><span>接口兼容模式</span><select name="modelProviderCompatibilityMode"><option value="anthropic" ${provider.compatibilityMode !== "openai" ? "selected" : ""}>Anthropic-compatible</option><option value="openai" ${provider.compatibilityMode === "openai" ? "selected" : ""}>OpenAI-compatible</option></select><small>browser-use 优先使用 OpenAI-compatible Provider，也可回退到 Anthropic-compatible；Claude Agent 主链路继续优先使用 Anthropic-compatible。</small></label>
-          <label><span>API Key${helpButton("apiKey")}</span><input name="modelProviderApiKey" type="password" value="${escapeHtml(provider.apiKey)}" /></label>
-          <label><span>API Key 环境变量</span><input name="modelProviderApiKeyEnv" value="${escapeHtml(provider.apiKeyEnv || "ANTHROPIC_AUTH_TOKEN")}" /></label>
-          <label><span>多模态视觉能力${helpButton("multimodalEnabled")}</span><select name="modelProviderMultimodal"><option value="true" ${provider.multimodalEnabled ? "selected" : ""}>启用</option><option value="false" ${!provider.multimodalEnabled ? "selected" : ""}>禁用</option></select></label>
+        <button type="button" class="ghost" id="close-model-provider-editor">关闭</button>
+      </div>
+      <form id="model-provider-editor-form" class="model-provider-modal-form">
+        <div class="model-provider-modal-body">
+          <div class="config-page-note">Claude Agent 主链路优先使用 Anthropic-compatible；browser-use 优先使用 OpenAI-compatible，必要时回退。</div>
+          <section class="model-provider-form-section">
+            <div class="model-provider-form-heading"><strong>基本信息</strong><small>标识、名称与启停状态</small></div>
+            <div class="model-provider-grid">
+              <label><span>Provider ID</span><input name="modelProviderId" value="${escapeHtml(provider.id)}" placeholder="provider-${providers.length + 1}" /></label>
+              <label><span>Provider 名称${helpButton("providerName")}</span><input name="modelProviderName" value="${escapeHtml(provider.name)}" placeholder="Claude Compatible" /></label>
+              <label><span>启用状态</span><select name="modelProviderEnabled"><option value="true" ${provider.enabled ? "selected" : ""}>启用</option><option value="false" ${!provider.enabled ? "selected" : ""}>停用</option></select></label>
+            </div>
+          </section>
+          <section class="model-provider-form-section">
+            <div class="model-provider-form-heading"><strong>连接配置</strong><small>API 地址、模型与认证</small></div>
+            <div class="model-provider-grid">
+              <label class="command-wide"><span>Base URL${helpButton("baseUrl")}</span><input name="modelProviderBaseUrl" type="url" value="${escapeHtml(provider.baseUrl)}" placeholder="服务商提供的 Anthropic / OpenAI 兼容地址" /></label>
+              <label><span>模型${helpButton("model")}</span><input name="modelProviderModel" value="${escapeHtml(provider.model)}" placeholder="模型名称" /></label>
+              <label><span>接口兼容模式</span><select name="modelProviderCompatibilityMode"><option value="anthropic" ${provider.compatibilityMode !== "openai" ? "selected" : ""}>Anthropic-compatible</option><option value="openai" ${provider.compatibilityMode === "openai" ? "selected" : ""}>OpenAI-compatible</option></select></label>
+              <label><span>API Key${helpButton("apiKey")}</span><input name="modelProviderApiKey" type="password" value="${escapeHtml(provider.apiKey)}" autocomplete="off" /></label>
+              <label><span>API Key 环境变量</span><input name="modelProviderApiKeyEnv" value="${escapeHtml(provider.apiKeyEnv || "ANTHROPIC_AUTH_TOKEN")}" /></label>
+            </div>
+          </section>
+          <section class="model-provider-form-section">
+            <div class="model-provider-form-heading"><strong>能力声明</strong><small>用于 Runtime 选择适合的 Provider</small></div>
+            <div class="model-provider-grid">
+              <label><span>多模态视觉能力${helpButton("multimodalEnabled")}</span><select name="modelProviderMultimodal"><option value="true" ${provider.multimodalEnabled ? "selected" : ""}>启用</option><option value="false" ${!provider.multimodalEnabled ? "selected" : ""}>禁用</option></select></label>
+            </div>
+          </section>
         </div>
-      </article>
-    `).join("")}
+        <div class="model-provider-modal-actions">
+          ${!isNew && providers.length > 1 ? `<button type="button" class="danger" id="delete-model-provider">删除 Provider</button>` : "<span></span>"}
+          <div><button type="button" class="ghost" id="cancel-model-provider-editor">取消</button><button type="submit" class="primary" ${pendingAttr("save-model-provider")}>${actionPending("save-model-provider") ? "保存中" : "保存 Provider"}</button></div>
+        </div>
+      </form>
+    </section>
   </div>`;
 }
 
@@ -2533,28 +5321,26 @@ function renderConfig(): string {
   const completeProviders = completeModelProviders(c);
   const browserWorkflowGovernance = c.runtime.browserWorkflowGovernance;
   return `
-    <form id="config-form">
-      ${pageTabs([
-        { id: "model", label: "MODEL PROVIDER", meta: `${completeProviders.length} / ${providers.length} 可用` },
-        { id: "system", label: "系统设置", meta: c.model.strategy?.mode === "random" ? "随机" : "轮流" },
-        { id: "customApps", label: "自定义应用", meta: `${c.runtime.customAppArtifacts?.retentionDays ?? 7} 天产物` },
-        { id: "market", label: "Skill 市场", meta: c.skillMarket.enabled ? "已启用" : "停用" },
-        { id: "mcp", label: "MCP", meta: `${c.mcpServers.length} 个` },
-        { id: "bots", label: "Bot", meta: `${c.bots.length} 个` }
-      ], activeConfigSection, "data-config-section")}
+    <form id="config-form" class="config-form">
       <section class="config-grid">
-        <div class="panel config-panel page-tab-panel ${activeConfigSection === "model" ? "active" : ""}">
-          <div class="panel-title"><span>MODEL PROVIDER</span><small>${completeProviders.length} available / Claude Messages API compatible</small></div>
+        ${activeConfigSection === "model" ? `<div class="panel config-panel model-provider-panel">
+          <div class="panel-title"><span>MODEL PROVIDER</span><div class="panel-title-actions"><small>${completeProviders.length} / ${providers.length} 可用</small><button type="button" class="ghost compact" id="add-model-provider">新增 Provider</button></div></div>
+          <div class="config-page-note">列表只展示 Provider 状态。点击列表行查看或修改详情；新增和编辑都在独立窗口中完成。</div>
           ${renderModelProviderRows(c)}
-          <div class="form-actions inline-actions"><button type="button" class="ghost" id="add-model-provider">新增 MODEL PROVIDER</button></div>
-        </div>
-        <div class="panel config-panel page-tab-panel ${activeConfigSection === "system" ? "active" : ""}">
-          <div class="panel-title"><span>SYSTEM SETTINGS</span><small>Runtime / Strategy</small></div>
+        </div>` : ""}
+        ${activeConfigSection === "runtimeModel" ? `<div class="panel config-panel">
+          <div class="panel-title"><span>MODEL DISPATCH</span><small>Strategy / Failover</small></div>
           <label><span>MODEL PROVIDER 使用策略${helpButton("modelProviderStrategy")}</span><select name="modelProviderStrategy"><option value="round-robin" ${c.model.strategy?.mode !== "random" ? "selected" : ""}>轮流</option><option value="random" ${c.model.strategy?.mode === "random" ? "selected" : ""}>随机</option></select><small>只会在已启用且 Base URL、模型、API Key 都完整的 Provider 中选择。</small></label>
           <label><span>失败切换${helpButton("modelProviderStrategy")}</span><select name="modelProviderFailover"><option value="false" ${!c.model.strategy?.failoverOnFailure ? "selected" : ""}>关闭，失败直接报错</option><option value="true" ${c.model.strategy?.failoverOnFailure ? "selected" : ""}>开启，失败后尝试下一个 Provider</option></select></label>
+        </div>` : ""}
+        ${activeConfigSection === "runtimeAgent" ? `<div class="panel config-panel">
+          <div class="panel-title"><span>AGENT LIMITS</span><small>Concurrency / Turns</small></div>
           <label><span>最大并发任务数${helpButton("maxConcurrentTasks")}</span><input name="maxConcurrentTasks" type="number" min="1" max="20" value="${c.runtime.maxConcurrentTasks}" /><small>不同会话最多同时运行的 Agent 数量；同一会话仍按顺序处理。</small></label>
           <label><span>单次 Agent 最大步数${helpButton("maxAgentTurns")}</span><input name="maxAgentTurns" type="number" min="10" max="100" value="${c.runtime.maxAgentTurns ?? 60}" /><small>复杂 Skill 或飞书资料检索会消耗更多工具调用步数；默认 60。</small></label>
           <label><span>浏览器 Agent 授权周期（分钟）${helpButton("browserAgentApprovalTtlMinutes")}</span><input name="browserAgentApprovalTtlMinutes" type="number" min="1" max="1440" value="${c.runtime.browserAgentApprovalTtlMinutes ?? 30}" /><small>Owner 通过后同类浏览器任务免审批和保活续期提醒的周期；Owner 拒绝才关闭浏览器工作台。</small></label>
+        </div>` : ""}
+        ${activeConfigSection === "browserGovernance" ? `<div class="panel config-panel">
+          <div class="panel-title"><span>BROWSER GOVERNANCE</span><small>Workflow Kit</small></div>
           <div class="panel-subsection">
             <h4>浏览器 Skill 扩展治理${helpButton("browserWorkflowGovernance")}</h4>
             <label><span>启用 Runtime-only 治理</span><select name="browserWorkflowGovernanceEnabled"><option value="true" ${browserWorkflowGovernance?.enabled !== false ? "selected" : ""}>启用</option><option value="false" ${browserWorkflowGovernance?.enabled === false ? "selected" : ""}>停用</option></select><small>命中 Skill browser-workflow 或通用后台规则时，禁用默认 Playwright MCP 并交给 Browser Agent Runtime。</small></label>
@@ -2566,24 +5352,26 @@ function renderConfig(): string {
             <label><span>人工认证触发词</span><textarea name="browserWorkflowManualAuthTriggers" rows="3">${escapeHtml(governanceLines(browserWorkflowGovernance?.manualAuthTriggers))}</textarea><small>如 扫码、二维码、企业微信登录、OAuth、SSO 等。</small></label>
             <label><span>敏感动作触发词</span><textarea name="browserWorkflowSensitiveActionTriggers" rows="3">${escapeHtml(governanceLines(browserWorkflowGovernance?.sensitiveActionTriggers))}</textarea><small>如 保存、确认、会员调整、权限、导出、删除等。</small></label>
           </div>
+        </div>` : ""}
+        ${activeConfigSection === "appearance" ? `<div class="panel config-panel">
+          <div class="panel-title"><span>APPEARANCE</span><small>Client UI</small></div>
           <label><span>界面主题${helpButton("uiTheme")}</span><select name="uiTheme"><option value="system" ${c.ui.theme === "system" ? "selected" : ""}>跟随系统</option><option value="light" ${c.ui.theme === "light" ? "selected" : ""}>浅色</option><option value="dark" ${c.ui.theme === "dark" ? "selected" : ""}>深色</option></select><small>切换应用界面外观，不影响模型、Bot 或权限行为。</small></label>
-        </div>
-        <div class="panel config-panel page-tab-panel ${activeConfigSection === "customApps" ? "active" : ""}">
+        </div>` : ""}
+        ${activeConfigSection === "customApps" ? `<div class="panel config-panel">
           <div class="panel-title"><span>CUSTOM APPS</span><small>Artifacts</small></div>
           <label><span>自定义应用产物自动清理${helpButton("customAppArtifacts")}</span><select name="customAppArtifactsAutoCleanup"><option value="false" ${!c.runtime.customAppArtifacts?.autoCleanup ? "selected" : ""}>关闭，仅手动清理</option><option value="true" ${c.runtime.customAppArtifacts?.autoCleanup ? "selected" : ""}>开启，刷新存储统计时清理过期产物</option></select><small>只清理会话 workspace 下 apps/&lt;app-id&gt; 的运行产物，不删除自定义应用本体。</small></label>
           <label><span>自定义应用产物保留天数${helpButton("customAppArtifacts")}</span><input name="customAppArtifactsRetentionDays" type="number" min="1" max="90" value="${c.runtime.customAppArtifacts?.retentionDays ?? 7}" /><small>用于判断截图、临时文件和调试产物何时过期；范围 1-90 天。</small></label>
-          <small>每个自定义应用的回复后处理在“能力 > 自定义应用”点击该应用后的弹窗中配置。</small>
-        </div>
-        <div class="panel config-panel page-tab-panel ${activeConfigSection === "market" ? "active" : ""}">
-          <div class="panel-title"><span>SKILL MARKET</span><small>Built-in Git client / HTTPS</small></div>
+          <div class="config-page-note">回复后处理属于具体自定义应用，请在左侧“自定义应用”中打开应用详情配置。</div>
+        </div>` : ""}
+        ${activeConfigSection === "market" ? `<div class="panel config-panel">
+          <div class="panel-title"><span>SKILL MARKET</span><div class="panel-title-actions"><small>Built-in Git client / HTTPS</small><button type="button" class="ghost compact" id="sync-market" ${pendingAttr("sync-market", !(c.skillMarket.enabled && c.skillMarket.repositoryUrl))}>${actionPending("sync-market") ? "同步中" : "立即同步"}</button></div></div>
           <label><span>启用技能市场${helpButton("marketEnabled")}</span><select name="marketEnabled"><option value="true" ${c.skillMarket.enabled ? "selected" : ""}>启用</option><option value="false" ${!c.skillMarket.enabled ? "selected" : ""}>停用</option></select></label>
           ${field("HTTPS Git 仓库", "marketRepositoryUrl", c.skillMarket.repositoryUrl, "url", "应用内置 Git 客户端，不依赖本机 Git；仅支持 HTTPS URL")}
           ${field("分支", "marketBranch", c.skillMarket.branch)}
           ${field("访问 Token（可选）", "marketToken", c.skillMarket.token, "password", "私有仓库使用；仅保存在本机配置")}
-          <div class="form-actions"><button type="button" class="ghost" id="sync-market" ${pendingAttr("sync-market", !(c.skillMarket.enabled && c.skillMarket.repositoryUrl))}>${actionPending("sync-market") ? "同步中" : "立即同步技能市场"}</button></div>
-        </div>
-        <div class="panel config-panel page-tab-panel ${activeConfigSection === "mcp" ? "active" : ""}">
-          <div class="panel-title"><span>MCP SERVERS ${helpButton("mcpServers")}</span><small>${c.mcpServers.length} configured</small></div>
+        </div>` : ""}
+        ${activeConfigSection === "mcp" ? `<div class="panel config-panel">
+          <div class="panel-title"><span>MCP SERVERS ${helpButton("mcpServers")}</span><div class="panel-title-actions"><small>${c.mcpServers.length} configured</small><button type="button" class="ghost compact" id="add-mcp-server">新增 MCP</button></div></div>
           <div class="command-binding-list config-inline-list">
             ${c.mcpServers.map((server, index) => `
               <div class="command-binding-row">
@@ -2601,10 +5389,9 @@ function renderConfig(): string {
                 <button type="button" class="danger remove-mcp-server" data-index="${index}">删除 MCP</button>
               </div>`).join("") || `<div class="empty">当前没有 MCP 服务。</div>`}
           </div>
-          <div class="form-actions inline-actions"><button type="button" class="ghost" id="add-mcp-server">新增 MCP</button></div>
-        </div>
-        <div class="panel config-panel page-tab-panel ${activeConfigSection === "bots" ? "active" : ""}">
-          <div class="panel-title"><span>BOT REGISTRY ${helpButton("botList")}</span><small>${c.bots.length} configured</small></div>
+        </div>` : ""}
+        ${activeConfigSection === "bots" ? `<div class="panel config-panel">
+          <div class="panel-title"><span>BOT REGISTRY ${helpButton("botList")}</span><div class="panel-title-actions"><small>${c.bots.length} configured</small><button type="button" class="ghost compact" id="add-bot">新增机器人</button></div></div>
           <div class="config-bot-list">
             ${c.bots.map((bot) => `
               <button type="button" class="config-bot-row" data-edit-bot="${escapeHtml(bot.id)}">
@@ -2612,10 +5399,11 @@ function renderConfig(): string {
                 <small>${escapeHtml(imProviderLabel(bot.provider))} / ${escapeHtml(bot.appId || "未配置 App ID")} / ${bot.skillNames.length} Skills / ${bot.capabilityRefs?.filter((ref) => ref.enabled).length ?? 0} capability refs / ${bot.oauthScopes?.length ?? 0} extra scopes</small>
               </button>`).join("") || `<div class="empty">还没有机器人。点击下方按钮新增。</div>`}
           </div>
-          <div class="form-actions"><button type="button" class="ghost" id="add-bot">新增机器人</button></div>
-        </div>
+        </div>` : ""}
       </section>
-      <div class="form-actions"><button type="submit" class="primary" ${pendingAttr("save-config")}>${actionPending("save-config") ? "保存中" : "保存配置"}</button></div>
+      ${activeConfigSection === "model"
+        ? `<div class="form-actions config-save-bar"><small>Provider 的新增、编辑和删除都在详情窗口中独立保存并立即刷新 Runtime。</small></div>`
+        : `<div class="form-actions config-save-bar"><small>配置修改只在点击保存后生效，保存会重新初始化 Runtime。</small><button type="submit" class="primary" ${pendingAttr("save-config")}>${actionPending("save-config") ? "保存中" : "保存配置"}</button></div>`}
     </form>
   `;
 }
@@ -2651,7 +5439,191 @@ function newBot(): BotConfig {
   };
 }
 
+async function submitSystemAssistantPrompt(text: string): Promise<void> {
+  if (!text.trim()) return;
+  shouldScrollSystemAssistantToBottom = true;
+  await withUiPending("system-assistant", async () => {
+    const response = await window.quarkfanTools.assistantSendMessage(selectedAssistantChatId || undefined, text);
+    selectedAssistantChatId = response.chatId;
+    lastAssistantDraft = response.drafts[0] ?? lastAssistantDraft;
+    systemAssistant = await window.quarkfanTools.assistantState();
+    shouldScrollSystemAssistantToBottom = true;
+  });
+}
+
+function scrollSystemAssistantToBottom(): void {
+  const messages = document.querySelector<HTMLElement>(".assistant-messages");
+  if (messages) messages.scrollTop = messages.scrollHeight;
+}
+
+function scrollBuilderChatToBottom(): void {
+  const messages = document.querySelector<HTMLElement>(".builder-chat-messages");
+  if (messages) messages.scrollTop = messages.scrollHeight;
+}
+
+function builderChatOptions(): { targetSkillName?: string; mode?: "create-skill" | "create-browser" | "revise-skill" | "revise-browser" | "config" } {
+  return {
+    mode: builderMode,
+    targetSkillName: builderMode === "revise-skill" || builderMode === "revise-browser" ? selectedBuilderSkillName : undefined
+  };
+}
+
+async function runSystemAssistantNavigation(actionId: string): Promise<void> {
+  const actions = systemAssistant.chats
+    .flatMap((chat) => chat.messages)
+    .flatMap((message) => message.navigationActions ?? []);
+  const action = actions.find((item) => item.id === actionId);
+  if (!action) return;
+  const target = action.target;
+  activeView = target.view;
+  if (target.view === "console") {
+    activeConsoleSection = target.section ?? "bots";
+    if (target.botId) selectedBotId = target.botId;
+  }
+  if (target.view === "config") {
+    activeConfigSection = target.section ?? "model";
+    if (target.botId) editingBotId = target.botId;
+  }
+  if (target.view === "capabilities") {
+    activeCapabilitySection = target.section ?? "overview";
+    [capabilityAudit, platformDiagnostics] = await Promise.all([
+      window.quarkfanTools.capabilityAudit(),
+      window.quarkfanTools.platformDiagnostics()
+    ]);
+  }
+  if (target.view === "scheduled") {
+    activeScheduledSection = target.section ?? "tasks";
+    scheduledRuns = await window.quarkfanTools.scheduledRuns();
+  }
+  if (target.view === "storage") storage = await window.quarkfanTools.storageStats();
+  if (target.view === "builder") builder = await window.quarkfanTools.builderState();
+  showSystemAssistant = false;
+  render();
+}
+
 function bindEvents(): void {
+  const readFastWorkflowEditor = (): FastWorkflow | null => {
+    const value = <T extends HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>(id: string) => document.querySelector<T>(`#${id}`)?.value.trim() || "";
+    const words = (input: string) => [...new Set(input.split(/[\s,，]+/).map((item) => item.trim().toLowerCase()).filter(Boolean))];
+    const id = value<HTMLInputElement>("fast-workflow-id").toLowerCase();
+    const name = value<HTMLInputElement>("fast-workflow-name");
+    const commands = words(value<HTMLInputElement>("fast-workflow-commands"));
+    const keywords = words(value<HTMLInputElement>("fast-workflow-keywords"));
+    const actionType = value<HTMLSelectElement>("fast-workflow-action") === "command" ? "command" : "reply";
+    const chatType = value<HTMLSelectElement>("fast-workflow-chat-type");
+    if (!id || !/^[a-z0-9][a-z0-9._-]*$/.test(id)) {
+      setUiFeedback("error", "稳定 ID 无效", "请使用小写字母、数字、点、下划线或连字符，并以字母或数字开头。");
+      return null;
+    }
+    if (!name || (commands.length === 0 && keywords.length === 0)) {
+      setUiFeedback("error", "请补齐工作流信息", "至少填写名称，并配置一个命令或关键词触发词。");
+      return null;
+    }
+    if (actionType === "command" && !value<HTMLSelectElement>("fast-workflow-command-target")) {
+      setUiFeedback("error", "请选择委派命令", "委派命令需要选择已启用的 Bot 命令；也可以改为模板回复。");
+      return null;
+    }
+    return {
+      id,
+      name,
+      enabled: value<HTMLSelectElement>("fast-workflow-enabled") !== "false",
+      botIds: [...document.querySelectorAll<HTMLInputElement>("[data-fast-editor-bot]:checked")].map((item) => item.value),
+      priority: Math.max(0, Math.min(1000, Number(value<HTMLInputElement>("fast-workflow-priority")) || 100)),
+      triggers: { commands, keywords },
+      scope: {
+        chatTypes: chatType === "group" || chatType === "p2p" ? [chatType] : [],
+        chatIds: words(value<HTMLInputElement>("fast-workflow-chat-ids")),
+        requireMention: Boolean(document.querySelector<HTMLInputElement>("#fast-workflow-require-mention")?.checked)
+      },
+      action: actionType === "command"
+        ? { type: "command", commandName: value<HTMLSelectElement>("fast-workflow-command-target") }
+        : { type: "reply", replyTemplate: value<HTMLTextAreaElement>("fast-workflow-template") },
+      description: value<HTMLTextAreaElement>("fast-workflow-description") || undefined
+    };
+  };
+  const addFastWorkflow = (checkin = false): void => {
+    const next = structuredClone(snapshot.config);
+    const count = (next.fastWorkflows ?? []).length + 1;
+    const id = checkin ? `hotel-checkin-${count}` : `fast-workflow-${count}`;
+    next.fastWorkflows = [...(next.fastWorkflows ?? []), checkin ? {
+      id,
+      name: "活动酒店签到入口",
+      enabled: false,
+      botIds: [],
+      priority: 200,
+      triggers: { commands: ["checkin"], keywords: ["签到", "办理入住"] },
+      scope: { chatTypes: ["group"] },
+      action: { type: "reply", replyTemplate: "已收到签到请求。请在本条消息前发送本人身份证照片和手写房号后，再 @{{botName}} 使用 /checkin。当前已检测到 {{resourceCount}} 个附件。" },
+      description: "安全的签到入口模板。接入本地受控 OCR 和飞书数据表应用后，再改为委派命令。"
+    } : {
+      id,
+      name: `高速工作流 ${count}`,
+      enabled: false,
+      botIds: [],
+      priority: 100,
+      triggers: { commands: [], keywords: [] },
+      scope: {},
+      action: { type: "reply", replyTemplate: "已收到 {{workflowName}} 请求。" }
+    }];
+    snapshot = { ...snapshot, config: next };
+    activeCapabilitySection = "fast-workflows";
+    editingFastWorkflowId = id;
+    draftFastWorkflowIds.add(id);
+    render();
+  };
+  document.querySelector<HTMLButtonElement>("#add-fast-workflow")?.addEventListener("click", () => addFastWorkflow());
+  document.querySelector<HTMLButtonElement>("#add-checkin-fast-workflow")?.addEventListener("click", () => addFastWorkflow(true));
+  document.querySelectorAll<HTMLButtonElement>(".edit-fast-workflow").forEach((button) => {
+    button.onclick = () => {
+      editingFastWorkflowId = button.dataset.fastWorkflowId || "";
+      render();
+      document.querySelector<HTMLInputElement>("#fast-workflow-name")?.focus();
+    };
+  });
+  const closeFastWorkflowEditor = (): void => {
+    if (draftFastWorkflowIds.delete(editingFastWorkflowId)) {
+      const next = structuredClone(snapshot.config);
+      next.fastWorkflows = (next.fastWorkflows ?? []).filter((item) => item.id !== editingFastWorkflowId);
+      snapshot = { ...snapshot, config: next };
+    }
+    editingFastWorkflowId = "";
+    render();
+  };
+  document.querySelector<HTMLButtonElement>("#close-fast-workflow-editor")?.addEventListener("click", closeFastWorkflowEditor);
+  document.querySelector<HTMLButtonElement>("#cancel-fast-workflow-editor")?.addEventListener("click", closeFastWorkflowEditor);
+  document.querySelector<HTMLElement>("#fast-workflow-editor-backdrop")?.addEventListener("click", (event) => {
+    if (event.target === event.currentTarget) closeFastWorkflowEditor();
+  });
+  document.querySelector<HTMLButtonElement>("#save-fast-workflow")?.addEventListener("click", async () => {
+    const workflow = readFastWorkflowEditor();
+    if (!workflow) return;
+    const next = structuredClone(snapshot.config);
+    const originalId = editingFastWorkflowId;
+    if ((next.fastWorkflows ?? []).some((item) => item.id === workflow.id && item.id !== originalId)) {
+      setUiFeedback("error", "稳定 ID 已存在", "请使用一个未被其他高速工作流占用的 ID。");
+      render();
+      return;
+    }
+    next.fastWorkflows = (next.fastWorkflows ?? []).map((item) => item.id === originalId ? workflow : item);
+    await withUiPending("save-fast-workflow", async () => {
+      snapshot = await window.quarkfanTools.saveConfig(next);
+      draftFastWorkflowIds.delete(originalId);
+      editingFastWorkflowId = "";
+      setUiFeedback("success", "高速工作流已保存", "命令和关键词路由将在下一条消息生效。");
+    });
+  });
+  document.querySelector<HTMLButtonElement>("#delete-fast-workflow")?.addEventListener("click", async () => {
+    const workflow = (snapshot.config.fastWorkflows ?? []).find((item) => item.id === editingFastWorkflowId);
+    if (!workflow || !window.confirm(`删除“${workflow.name}”？此操作会立即保存。`)) return;
+    const next = structuredClone(snapshot.config);
+    next.fastWorkflows = (next.fastWorkflows ?? []).filter((item) => item.id !== editingFastWorkflowId);
+    await withUiPending("delete-fast-workflow", async () => {
+      snapshot = await window.quarkfanTools.saveConfig(next);
+      draftFastWorkflowIds.delete(editingFastWorkflowId);
+      editingFastWorkflowId = "";
+      setUiFeedback("success", "高速工作流已删除");
+    });
+  });
   document.querySelector<HTMLButtonElement>("#show-manual")?.addEventListener("click", () => {
     showManual = true;
     render();
@@ -2672,18 +5644,241 @@ function bindEvents(): void {
     if (event.target !== event.currentTarget) return;
     closeReleaseNotes();
   });
-  document.querySelectorAll<HTMLButtonElement>("[data-view]").forEach((button) => {
-    button.onclick = async () => {
-      activeView = button.dataset.view as typeof activeView;
-      if (activeView === "storage") storage = await window.quarkfanTools.storageStats();
-      if (activeView === "scheduled") scheduledRuns = await window.quarkfanTools.scheduledRuns();
-      if (activeView === "capabilities") {
-        [capabilityAudit, platformDiagnostics] = await Promise.all([
-          window.quarkfanTools.capabilityAudit(),
-          window.quarkfanTools.platformDiagnostics()
-        ]);
-      }
+  document.querySelector<HTMLButtonElement>("#close-builder-review")?.addEventListener("click", () => {
+    lastBuilderDraft = null;
+    lastAuthExplorationReport = null;
+    render();
+  });
+  document.querySelector<HTMLElement>("#builder-review-backdrop")?.addEventListener("click", (event) => {
+    if (event.target !== event.currentTarget) return;
+    lastBuilderDraft = null;
+    lastAuthExplorationReport = null;
+    render();
+  });
+  document.querySelector<HTMLButtonElement>("#open-system-assistant")?.addEventListener("click", async () => {
+    await withUiPending("system-assistant-refresh", async () => {
+      systemAssistant = await window.quarkfanTools.assistantState();
+    });
+    showSystemAssistant = true;
+    shouldScrollSystemAssistantToBottom = true;
+    render();
+    document.querySelector<HTMLTextAreaElement>("#system-assistant-input")?.focus();
+  });
+  document.querySelector<HTMLButtonElement>("#assistant-new-chat")?.addEventListener("click", () => {
+    selectedAssistantChatId = "";
+    lastAssistantDraft = null;
+    shouldScrollSystemAssistantToBottom = true;
+    render();
+    document.querySelector<HTMLTextAreaElement>("#system-assistant-input")?.focus();
+  });
+  document.querySelectorAll<HTMLButtonElement>(".assistant-session").forEach((button) => {
+    button.onclick = () => {
+      selectedAssistantChatId = String(button.dataset.assistantChatId ?? "");
+      shouldScrollSystemAssistantToBottom = true;
       render();
+      document.querySelector<HTMLTextAreaElement>("#system-assistant-input")?.focus();
+    };
+  });
+  document.querySelector<HTMLButtonElement>("#assistant-delete-chat")?.addEventListener("click", async (event) => {
+    const id = String((event.currentTarget as HTMLButtonElement).dataset.assistantChatId ?? "");
+    if (!id || !window.confirm("确认清理当前问答会话？已生成的配置草稿不会被删除。")) return;
+    await withUiPending(`assistant-delete:${id}`, async () => {
+      systemAssistant = await window.quarkfanTools.assistantDeleteChat(id);
+      selectedAssistantChatId = systemAssistant.chats[0]?.id ?? "";
+      lastAssistantDraft = null;
+      shouldScrollSystemAssistantToBottom = true;
+    });
+  });
+  document.querySelector<HTMLButtonElement>("#close-system-assistant")?.addEventListener("click", () => {
+    showSystemAssistant = false;
+    render();
+  });
+  document.querySelector<HTMLButtonElement>("#refresh-system-assistant")?.addEventListener("click", async () => {
+    await withUiPending("system-assistant-refresh", async () => {
+      systemAssistant = await window.quarkfanTools.assistantState();
+    });
+  });
+  document.querySelector<HTMLFormElement>("#system-assistant-form")?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const input = document.querySelector<HTMLTextAreaElement>("#system-assistant-input");
+    const text = input?.value.trim() ?? "";
+    if (!text) return;
+    if (input) input.value = "";
+    await submitSystemAssistantPrompt(text);
+  });
+  document.querySelector<HTMLTextAreaElement>("#system-assistant-input")?.addEventListener("keydown", async (event) => {
+    if (event.key !== "Enter" || event.shiftKey || event.isComposing || actionPending("system-assistant")) return;
+    event.preventDefault();
+    const input = event.currentTarget;
+    const text = input.value.trim();
+    if (!text) return;
+    input.value = "";
+    await submitSystemAssistantPrompt(text);
+  });
+  document.querySelectorAll<HTMLButtonElement>("[data-assistant-prompt]").forEach((button) => {
+    button.onclick = async () => {
+      shouldScrollSystemAssistantToBottom = true;
+      await submitSystemAssistantPrompt(String(button.dataset.assistantPrompt ?? ""));
+    };
+  });
+  document.querySelectorAll<HTMLButtonElement>(".assistant-open-draft").forEach((button) => {
+    button.onclick = async (event) => {
+      event.stopPropagation();
+      const id = String(button.dataset.draftId ?? "");
+      if (!id) return;
+      lastAssistantDraft = await window.quarkfanTools.assistantDraft(id);
+      render();
+    };
+  });
+  document.querySelectorAll<HTMLButtonElement>(".assistant-apply-config").forEach((button) => {
+    button.onclick = async () => {
+      const id = String(button.dataset.draftId ?? "");
+      if (!id || !window.confirm("配置草稿会写入真实配置并重启 Runtime。OAuth scope 变更仍需重新授权才生效。确认应用？")) return;
+      await withUiPending(`assistant-apply:${id}`, async () => {
+        snapshot = await window.quarkfanTools.assistantApplyConfigDraft(id);
+        lastAssistantDraft = await window.quarkfanTools.assistantDraft(id);
+        systemAssistant = await window.quarkfanTools.assistantState();
+      });
+    };
+  });
+  document.querySelectorAll<HTMLButtonElement>(".assistant-nav-action").forEach((button) => {
+    button.onclick = async () => {
+      const actionId = String(button.dataset.actionId ?? "");
+      await runSystemAssistantNavigation(actionId);
+    };
+  });
+  document.querySelectorAll<HTMLButtonElement>("[data-view]").forEach((button) => {
+    if (button.closest(".primary-nav")) return;
+    button.onclick = () => {
+      void navigateFromPrimaryNav(button);
+    };
+  });
+  document.querySelector<HTMLFormElement>("#builder-chat-form")?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const input = document.querySelector<HTMLTextAreaElement>("#builder-chat-input");
+    const text = input?.value.trim() ?? "";
+    if (!text) return;
+    if (input) input.value = "";
+    shouldScrollBuilderToBottom = true;
+    await withUiPending("builder-chat", async () => {
+      const response = await window.quarkfanTools.builderSendMessage(selectedBuilderChatId || undefined, text, builderChatOptions());
+      selectedBuilderChatId = response.chatId;
+      lastBuilderDraft = response.drafts[0] ?? lastBuilderDraft;
+      builder = await window.quarkfanTools.builderState();
+      shouldScrollBuilderToBottom = true;
+    });
+  });
+  document.querySelector<HTMLTextAreaElement>("#builder-chat-input")?.addEventListener("keydown", async (event) => {
+    if (event.key !== "Enter" || event.shiftKey || event.isComposing || actionPending("builder-chat")) return;
+    event.preventDefault();
+    const input = event.currentTarget;
+    const text = input.value.trim();
+    if (!text) return;
+    input.value = "";
+    shouldScrollBuilderToBottom = true;
+    await withUiPending("builder-chat", async () => {
+      const response = await window.quarkfanTools.builderSendMessage(selectedBuilderChatId || undefined, text, builderChatOptions());
+      selectedBuilderChatId = response.chatId;
+      lastBuilderDraft = response.drafts[0] ?? lastBuilderDraft;
+      builder = await window.quarkfanTools.builderState();
+      shouldScrollBuilderToBottom = true;
+    });
+  });
+  document.querySelector<HTMLButtonElement>("#builder-new-chat")?.addEventListener("click", () => {
+    selectedBuilderChatId = "";
+    shouldScrollBuilderToBottom = true;
+    render();
+    document.querySelector<HTMLTextAreaElement>("#builder-chat-input")?.focus();
+  });
+  document.querySelectorAll<HTMLButtonElement>(".builder-session").forEach((button) => {
+    button.onclick = () => {
+      selectedBuilderChatId = String(button.dataset.builderChatId ?? "");
+      shouldScrollBuilderToBottom = true;
+      render();
+      document.querySelector<HTMLTextAreaElement>("#builder-chat-input")?.focus();
+    };
+  });
+  document.querySelectorAll<HTMLButtonElement>("[data-builder-mode]").forEach((button) => {
+    button.onclick = () => {
+      builderMode = button.dataset.builderMode as typeof builderMode;
+      const targets = builderTargetSkills(builderMode, snapshot.skills);
+      if (targets.length && !targets.some((skill) => skill.name === selectedBuilderSkillName)) selectedBuilderSkillName = targets[0]?.name ?? "";
+      if (!targets.length && (builderMode === "revise-skill" || builderMode === "revise-browser")) selectedBuilderSkillName = "";
+      render();
+      document.querySelector<HTMLTextAreaElement>("#builder-chat-input")?.focus();
+    };
+  });
+  document.querySelector<HTMLSelectElement>("#builder-target-skill")?.addEventListener("change", (event) => {
+    selectedBuilderSkillName = event.currentTarget.value;
+    render();
+    document.querySelector<HTMLTextAreaElement>("#builder-chat-input")?.focus();
+  });
+  document.querySelector<HTMLFormElement>("#browser-skill-builder-form")?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const input: BrowserSkillBuilderInput = {
+      name: String(form.get("builderSkillName") ?? "").trim(),
+      startUrl: String(form.get("builderStartUrl") ?? "").trim(),
+      authFlow: String(form.get("builderAuthFlow") ?? "manual-input") as BrowserAgentAuthenticationFlow,
+      systemType: String(form.get("builderSystemType") ?? "").trim(),
+      goals: String(form.get("builderGoals") ?? "").split(/\n+/).map((item) => item.trim()).filter(Boolean),
+      sensitiveActions: String(form.get("builderSensitiveActions") ?? "").split(/\n+/).map((item) => item.trim()).filter(Boolean),
+      allowManagedBrowser: String(form.get("builderAllowManaged") ?? "true") === "true",
+      sendSummaryVideo: String(form.get("builderSendVideo") ?? "true") === "true"
+    };
+    await withUiPending("builder-browser-skill", async () => {
+      lastBuilderDraft = await window.quarkfanTools.builderCreateBrowserSkillDraft(input);
+      builder = await window.quarkfanTools.builderState();
+    });
+  });
+  document.querySelectorAll<HTMLButtonElement>(".builder-draft-row, .builder-open-draft").forEach((button) => {
+    button.onclick = async (event) => {
+      event.stopPropagation();
+      const id = String(button.dataset.draftId ?? "");
+      if (!id) return;
+      lastBuilderDraft = await window.quarkfanTools.builderDraft(id);
+      render();
+    };
+  });
+  document.querySelectorAll<HTMLButtonElement>(".builder-publish-skill").forEach((button) => {
+    button.onclick = async () => {
+      const id = String(button.dataset.draftId ?? "");
+      if (!id || !window.confirm("发布后会写入本地 Skill 市场，但不会自动授权给任何 Bot。确认发布？")) return;
+      await withUiPending(`builder-publish:${id}`, async () => {
+        const response = await window.quarkfanTools.builderPublishSkillDraft(id);
+        snapshot = response.snapshot;
+        lastBuilderDraft = response.draft;
+        builder = await window.quarkfanTools.builderState();
+      });
+    };
+  });
+  document.querySelectorAll<HTMLButtonElement>(".builder-apply-config").forEach((button) => {
+    button.onclick = async () => {
+      const id = String(button.dataset.draftId ?? "");
+      if (!id || !window.confirm("配置草稿会写入真实配置并重启 Runtime。OAuth scope 变更仍需重新授权才生效。确认应用？")) return;
+      await withUiPending(`builder-apply:${id}`, async () => {
+        snapshot = await window.quarkfanTools.builderApplyConfigDraft(id);
+        lastBuilderDraft = await window.quarkfanTools.builderDraft(id);
+        builder = await window.quarkfanTools.builderState();
+      });
+    };
+  });
+  document.querySelectorAll<HTMLButtonElement>(".builder-run-auth-loop").forEach((button) => {
+    button.onclick = async () => {
+      const id = String(button.dataset.draftId ?? "");
+      if (!id) return;
+      const execute = document.querySelector<HTMLSelectElement>("#builder-auth-execute")?.value === "true";
+      if (execute && !window.confirm("认证探索会启动 Browser Agent 访问目标系统。请确认认证信息仅用于本次探索，不会写入 Skill 文件。继续？")) return;
+      await withUiPending(`builder-auth:${id}`, async () => {
+        lastAuthExplorationReport = await window.quarkfanTools.builderRunAuthExploration({
+          draftId: id,
+          execute,
+          allowManagedBrowser: document.querySelector<HTMLSelectElement>("#builder-auth-managed")?.value !== "false",
+          credentialsMode: (document.querySelector<HTMLSelectElement>("#builder-auth-credentials")?.value ?? "manual") as "provided" | "manual" | "none"
+        });
+        lastBuilderDraft = await window.quarkfanTools.builderDraft(id);
+        builder = await window.quarkfanTools.builderState();
+      });
     };
   });
   document.querySelector<HTMLButtonElement>("#import-skill")?.addEventListener("click", async () => {
@@ -2735,6 +5930,20 @@ function bindEvents(): void {
     marketSearch = (event.currentTarget as HTMLInputElement).value;
     filterMarketSkills();
   });
+  document.querySelector<HTMLButtonElement>("#open-skill-review-rules")?.addEventListener("click", () => {
+    showSkillReviewRules = true;
+    render();
+  });
+  document.querySelector<HTMLButtonElement>("#close-skill-review-rules")?.addEventListener("click", () => {
+    showSkillReviewRules = false;
+    render();
+  });
+  document.querySelector<HTMLElement>("#skill-review-rules-backdrop")?.addEventListener("click", (event) => {
+    if (event.target === event.currentTarget) {
+      showSkillReviewRules = false;
+      render();
+    }
+  });
   document.querySelectorAll<HTMLInputElement>("[data-skill-review-rule]").forEach((input) => {
     input.onchange = async () => {
       const ruleId = String(input.dataset.skillReviewRule ?? "");
@@ -2777,7 +5986,8 @@ function bindEvents(): void {
     };
   });
   document.querySelectorAll<HTMLElement>("[data-preview-custom-app]").forEach((row) => {
-    row.onclick = async () => {
+    row.onclick = async (event) => {
+      if ((event.target as HTMLElement).closest("button")) return;
       const value: CustomAppPreview = await window.quarkfanTools.customAppPreview(String(row.dataset.previewCustomApp));
       preview = { title: `${value.app.name} / ${value.app.id}`, html: renderCustomAppManifestEditor(value) };
       render();
@@ -2830,6 +6040,72 @@ function bindEvents(): void {
       }
     });
   });
+  document.querySelector<HTMLButtonElement>("#save-hotel-checkin-config")?.addEventListener("click", async () => {
+    const id = document.querySelector<HTMLElement>("[data-editor-kind='app']")?.dataset.editorId ?? "";
+    const manifestText = document.querySelector<HTMLTextAreaElement>("#manifest-editor-text")?.value ?? "";
+    const splitList = (selector: string) => (document.querySelector<HTMLInputElement>(selector)?.value ?? "")
+      .split(/[,，]/).map((item) => item.trim().toUpperCase()).filter(Boolean);
+    const sheetRange = (selector: string, label: string): string => {
+      const value = (document.querySelector<HTMLInputElement>(selector)?.value ?? "")
+        .trim().toUpperCase().replace(/：/g, ":").replace(/\s/g, "");
+      if (!/^[A-Z]{1,3}\d+:[A-Z]{1,3}\d+$/.test(value)) {
+        const hint = /:\d/.test(value) ? "结束列必须使用字母，例如 A2:O100 中是字母 O，不是数字 0。" : "请填写完整范围，例如 A2:O100。";
+        throw new Error(`${label}无效：${value || "空"}。${hint}`);
+      }
+      return value;
+    };
+    const column = (value: string | undefined, fallback: string, label: string): string => {
+      const normalized = (value || fallback).toUpperCase();
+      if (!/^[A-Z]{1,3}$/.test(normalized)) throw new Error(`${label}必须是列字母，例如 ${fallback}。`);
+      return normalized;
+    };
+    await withUiPending(`save-hotel-checkin-config:${id}`, async () => {
+      try {
+        const manifest = JSON.parse(manifestText) as Record<string, unknown>;
+        const source = document.querySelector<HTMLInputElement>("#hotel-checkin-spreadsheet")?.value.trim() ?? "";
+        const spreadsheetToken = source.match(/\/sheets\/([^/?#]+)/)?.[1] ?? source;
+        const registrationNameStatus = splitList("#hotel-checkin-registration-name-status");
+        const registrationIdSize = splitList("#hotel-checkin-registration-id-size");
+        const roomGuest1 = splitList("#hotel-checkin-room-guest-1");
+        const roomGuest2 = splitList("#hotel-checkin-room-guest-2");
+        const registrationRange = sheetRange("#hotel-checkin-registration-range", "报名读取范围");
+        const roomRange = sheetRange("#hotel-checkin-room-range", "分房读取范围");
+        manifest.hotelCheckin = {
+          writeEnabled: document.querySelector<HTMLSelectElement>("#hotel-checkin-write-enabled")?.value === "true",
+          spreadsheetToken,
+          sheets: {
+            registration: {
+              sheetId: document.querySelector<HTMLInputElement>("#hotel-checkin-registration-sheet")?.value.trim() ?? "",
+              range: registrationRange,
+              nameColumn: column(registrationNameStatus[0], "A", "报名姓名列"),
+              statusColumn: column(registrationNameStatus[1], "B", "报名状态列"),
+              idColumn: column(registrationIdSize[0], "G", "报名证件列"),
+              sizeColumn: column(registrationIdSize[1], "O", "衣服尺码列")
+            },
+            room: {
+              sheetId: document.querySelector<HTMLInputElement>("#hotel-checkin-room-sheet")?.value.trim() ?? "",
+              range: roomRange,
+              guest1NameColumn: column(roomGuest1[0], "B", "住客 1 姓名列"),
+              guest1StatusColumn: column(roomGuest1[1], "C", "住客 1 状态列"),
+              guest1IdColumn: column(roomGuest1[2], "F", "住客 1 证件列"),
+              guest2NameColumn: column(roomGuest2[0], "G", "住客 2 姓名列"),
+              guest2StatusColumn: column(roomGuest2[1], "H", "住客 2 状态列"),
+              guest2IdColumn: column(roomGuest2[2], "K", "住客 2 证件列"),
+              actualRoomColumn: column(document.querySelector<HTMLInputElement>("#hotel-checkin-actual-room")?.value.trim(), "N", "实际房号列")
+            }
+          },
+          statusValue: document.querySelector<HTMLInputElement>("#hotel-checkin-status")?.value.trim() || "已签到"
+        };
+        const nextManifest = `${JSON.stringify(manifest, null, 2)}\n`;
+        snapshot = await window.quarkfanTools.saveCustomAppManifest(id, nextManifest);
+        const value = await window.quarkfanTools.customAppPreview(id);
+        preview = { title: `${value.app.name} / ${value.app.id}`, html: renderCustomAppManifestEditor(value) };
+        setUiFeedback("success", "签到配置已保存", "请先保持写入关闭完成图片识别联调，并核对报名与分房列映射，再开启正式写入。");
+      } catch (error) {
+        window.alert(String(error instanceof Error ? error.message : error));
+      }
+    });
+  });
   document.querySelector<HTMLButtonElement>("#copy-custom-app-template")?.addEventListener("click", async () => {
     const id = document.querySelector<HTMLElement>("[data-editor-kind='app']")?.dataset.editorId ?? "";
     const newId = document.querySelector<HTMLInputElement>("#manifest-copy-id")?.value.trim() ?? "";
@@ -2842,6 +6118,26 @@ function bindEvents(): void {
         window.alert(String(error instanceof Error ? error.message : error));
       }
     });
+  });
+  document.querySelectorAll<HTMLButtonElement>(".copy-builtin-custom-app").forEach((button) => {
+    button.onclick = async (event) => {
+      event.stopPropagation();
+      const templateId = String(button.dataset.templateAppId ?? "");
+      const baseId = templateId.replace(/^template[._-]/, "") || "custom-app";
+      let newId = baseId;
+      let suffix = 2;
+      while (snapshot.customApps.some((app) => app.id === newId)) newId = `${baseId}-${suffix++}`;
+      await withUiPending(`copy-custom-app-template:${templateId}`, async () => {
+        try {
+          snapshot = await window.quarkfanTools.copyCustomAppTemplate(templateId, newId);
+          const value = await window.quarkfanTools.customAppPreview(newId);
+          preview = { title: `${value.app.name} / ${value.app.id}`, html: renderCustomAppManifestEditor(value) };
+          setUiFeedback("success", "已创建本地自定义应用", `已从内置模板复制为 ${newId}，现在可直接填写配置并保存。`);
+        } catch (error) {
+          window.alert(String(error instanceof Error ? error.message : error));
+        }
+      });
+    };
   });
   document.querySelector<HTMLButtonElement>("#save-suite-manifest")?.addEventListener("click", async () => {
     const id = document.querySelector<HTMLElement>("[data-editor-kind='suite']")?.dataset.editorId ?? "";
@@ -2887,6 +6183,23 @@ function bindEvents(): void {
           snapshot = await window.quarkfanTools.upgradeCustomApp();
         } catch (error) {
           window.alert(String(error instanceof Error ? error.message : error));
+        }
+      });
+    };
+  });
+  document.querySelectorAll<HTMLButtonElement>(".apply-custom-app-upgrade").forEach((button) => {
+    button.onclick = async (event) => {
+      event.stopPropagation();
+      const id = String(button.dataset.appId ?? "");
+      const upgradeId = String(button.dataset.upgradeId ?? "");
+      const upgradeTitle = String(button.dataset.upgradeTitle ?? "内置应用升级");
+      if (!id || !upgradeId) return;
+      await withUiPending(`apply-custom-app-upgrade:${id}`, async () => {
+        try {
+          snapshot = await window.quarkfanTools.applyCustomAppUpgrade(id, upgradeId);
+          setUiFeedback("success", "应用升级成功", `${upgradeTitle} 已应用；应用 ID、名称和业务配置已保留。`);
+        } catch (error) {
+          setUiFeedback("error", "应用升级失败", String(error instanceof Error ? error.message : error));
         }
       });
     };
@@ -2977,6 +6290,24 @@ function bindEvents(): void {
   document.querySelectorAll<HTMLElement>("[data-select-bot]").forEach((card) => {
     card.onclick = () => {
       selectedBotId = String(card.dataset.selectBot);
+      animationHudOpenBotId = selectedBotId;
+      const bot = snapshot.config.bots.find((item) => item.id === selectedBotId);
+      setUiFeedback("info", "已选中机器人", bot?.name ?? selectedBotId);
+      render();
+    };
+  });
+  document.querySelector<HTMLButtonElement>("[data-close-office-hud]")?.addEventListener("click", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    animationHudOpenBotId = "";
+    setUiFeedback("info", "已关闭机器人详情", "悬停看气泡，点击机器人可重新打开详情");
+    render();
+  });
+  document.querySelectorAll<HTMLButtonElement>("[data-console-view-mode]").forEach((button) => {
+    button.onclick = () => {
+      consoleViewMode = String(button.dataset.consoleViewMode) === "animation" ? "animation" : "list";
+      if (consoleViewMode === "animation") animationHudOpenBotId = "";
+      setUiFeedback("info", "已切换运行台视图", consoleViewMode === "animation" ? "动画模式 Beta" : "列表模式");
       render();
     };
   });
@@ -2985,6 +6316,8 @@ function bindEvents(): void {
       event.stopPropagation();
       selectedBotId = String(button.dataset.id);
       activeConsoleSection = "botLogs";
+      const bot = snapshot.config.bots.find((item) => item.id === selectedBotId);
+      setUiFeedback("info", "已打开 Bot 日志", bot?.name ?? selectedBotId);
       render();
     };
   });
@@ -2995,7 +6328,19 @@ function bindEvents(): void {
       selectedBotId = botId;
       activeConsoleSection = "botChats";
       selectedLarkChat = selectedLarkChat?.botId === botId ? selectedLarkChat : null;
+      setUiFeedback("info", "正在打开飞书对话诊断", snapshot.config.bots.find((item) => item.id === botId)?.name ?? botId);
       await refreshLarkChatListForBot(botId);
+    };
+  });
+  document.querySelectorAll<HTMLButtonElement>(".bot-local-chat").forEach((button) => {
+    button.onclick = async (event) => {
+      event.stopPropagation();
+      const botId = String(button.dataset.id);
+      selectedBotId = botId;
+      localBotChatModalBotId = botId;
+      localBotChatAttachments = [];
+      setUiFeedback("info", "正在打开本地直聊", snapshot.config.bots.find((item) => item.id === botId)?.name ?? botId);
+      await refreshLocalBotChatForBot(botId, true);
     };
   });
   document.querySelectorAll<HTMLButtonElement>(".back-console-bots").forEach((button) => {
@@ -3013,24 +6358,28 @@ function bindEvents(): void {
       if ((bot?.provider ?? "lark") === "wecom") {
         appendLocalLog("warn", "企业微信 Provider 暂时封闭", WECOM_PROVIDER_CLOSED_MESSAGE, selectedBotId);
         window.alert(WECOM_PROVIDER_CLOSED_MESSAGE);
-        render();
+        if (!refreshOfficeAnimationRuntime()) render();
         return;
       }
-      render();
+      if (!refreshOfficeAnimationRuntime()) render();
       try {
         snapshot = await window.quarkfanTools.startBot(selectedBotId);
+        appendLocalLog("success", "机器人监听已启动", bot?.name ?? selectedBotId, selectedBotId);
       } catch (error) {
         appendLocalLog("error", "启动机器人失败", error instanceof Error ? error.message : String(error), selectedBotId);
       }
-      render();
+      if (!refreshOfficeAnimationRuntime()) render();
     };
   });
   document.querySelectorAll<HTMLButtonElement>(".bot-stop").forEach((button) => {
     button.onclick = async (event) => {
       event.stopPropagation();
       selectedBotId = String(button.dataset.id);
+      const bot = snapshot.config.bots.find((item) => item.id === selectedBotId);
+      appendLocalLog("info", "正在停止机器人监听", bot?.name ?? selectedBotId, selectedBotId);
       snapshot = await window.quarkfanTools.stopBot(selectedBotId);
-      render();
+      appendLocalLog("success", "机器人监听已停止", bot?.name ?? selectedBotId, selectedBotId);
+      if (!refreshOfficeAnimationRuntime()) render();
     };
   });
   document.querySelectorAll<HTMLButtonElement>(".bot-backfill").forEach((button) => {
@@ -3173,6 +6522,79 @@ function bindEvents(): void {
   document.querySelector<HTMLSelectElement>("#lark-chat-level-filter")?.addEventListener("change", (event) => {
     larkChatLevelFilter = (event.currentTarget as HTMLSelectElement).value as typeof larkChatLevelFilter;
     render();
+  });
+  document.querySelector<HTMLFormElement>(".local-bot-chat-form")?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    const botId = localBotChatModalBotId || selectedBotId;
+    const bot = snapshot.config.bots.find((item) => item.id === botId);
+    const input = document.querySelector<HTMLTextAreaElement>("#local-bot-chat-input");
+    const text = input?.value.trim() ?? "";
+    if (!bot || (!text && localBotChatAttachments.length === 0)) return;
+    activeView = "console";
+    selectedBotId = bot.id;
+    localBotChatModalBotId = bot.id;
+    if (input) input.value = "";
+    const attachments = localBotChatAttachments;
+    localBotChatAttachments = [];
+    appendLocalLog("info", "正在发送本地直聊消息", `${text || "附件消息"}${attachments.length > 0 ? ` / 附件 ${attachments.length} 个` : ""}`, bot.id);
+    try {
+      const keepLocalChatOpen = () => {
+        activeView = "console";
+        selectedBotId = bot.id;
+        localBotChatModalBotId = bot.id;
+      };
+      await withUiPending(`local-bot-chat:${bot.id}`, async () => {
+        keepLocalChatOpen();
+        await window.quarkfanTools.sendLocalBotMessage(bot.id, text, attachments);
+        await refreshLocalBotChatForBot(bot.id, true);
+      }, { beforeRender: keepLocalChatOpen });
+      appendLocalLog("success", "本地直聊已完成", bot.name, bot.id);
+    } catch (error) {
+      activeView = "console";
+      selectedBotId = bot.id;
+      localBotChatModalBotId = bot.id;
+      appendLocalLog("error", "本地直聊失败", error instanceof Error ? error.message : String(error), bot.id);
+      window.alert(String(error instanceof Error ? error.message : error));
+      render();
+    }
+  });
+  document.querySelector<HTMLButtonElement>(".local-chat-attach")?.addEventListener("click", async () => {
+    const selected = await window.quarkfanTools.selectLocalBotChatAttachments();
+    if (selected.length === 0) {
+      setUiFeedback("info", "未选择附件");
+      render();
+      return;
+    }
+    localBotChatAttachments = [...localBotChatAttachments, ...selected].slice(0, 12);
+    setUiFeedback("success", "已添加本地附件", `${selected.length} 个，最多保留 12 个`);
+    render();
+  });
+  document.querySelectorAll<HTMLButtonElement>("[data-remove-local-attachment]").forEach((button) => {
+    button.onclick = () => {
+      const index = Number(button.dataset.removeLocalAttachment);
+      localBotChatAttachments = localBotChatAttachments.filter((_, itemIndex) => itemIndex !== index);
+      render();
+    };
+  });
+  document.querySelector<HTMLElement>(".local-chat-modal")?.addEventListener("click", (event) => {
+    event.stopPropagation();
+  });
+  document.querySelector<HTMLButtonElement>(".close-local-chat")?.addEventListener("click", () => {
+    localBotChatModalBotId = "";
+    localBotChatAttachments = [];
+    render();
+  });
+  document.querySelector<HTMLElement>(".local-chat-backdrop")?.addEventListener("click", (event) => {
+    if ((event.target as HTMLElement).dataset.closeLocalChat !== "true") return;
+    localBotChatModalBotId = "";
+    localBotChatAttachments = [];
+    render();
+  });
+  document.querySelector<HTMLTextAreaElement>("#local-bot-chat-input")?.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" || event.shiftKey || event.isComposing) return;
+    event.preventDefault();
+    document.querySelector<HTMLFormElement>(".local-bot-chat-form")?.requestSubmit();
   });
   document.querySelector<HTMLButtonElement>("#export-diagnostics")?.addEventListener("click", async () => {
     const button = document.querySelector<HTMLButtonElement>("#export-diagnostics");
@@ -3843,39 +7265,78 @@ function bindEvents(): void {
     });
   });
   document.querySelector<HTMLButtonElement>("#add-model-provider")?.addEventListener("click", () => {
-    const next = structuredClone(snapshot.config);
-    const providers = modelProviders(next);
-    next.model.providers = [...providers, {
-      id: `provider-${providers.length + 1}`,
-      name: `Provider ${providers.length + 1}`,
-      enabled: true,
-      baseUrl: "",
-      model: "",
-      apiKey: "",
-      apiKeyEnv: "ANTHROPIC_AUTH_TOKEN",
-      compatibilityMode: "anthropic",
-      multimodalEnabled: true
-    }];
-    snapshot = { ...snapshot, config: next };
-    activeConfigSection = "model";
+    editingModelProviderIndex = "new";
     render();
   });
-  document.querySelectorAll<HTMLButtonElement>(".remove-model-provider").forEach((button) => {
+  document.querySelectorAll<HTMLButtonElement>("[data-edit-model-provider]").forEach((button) => {
     button.addEventListener("click", () => {
-      const index = Number(button.dataset.index ?? -1);
-      const next = structuredClone(snapshot.config);
-      const providers = modelProviders(next);
-      next.model.providers = providers.filter((_, itemIndex) => itemIndex !== index);
-      if (next.model.providers.length === 0) next.model.providers = providers.slice(0, 1);
-      snapshot = { ...snapshot, config: next };
-      activeConfigSection = "model";
+      editingModelProviderIndex = Number(button.dataset.editModelProvider);
       render();
+    });
+  });
+  const closeModelProviderEditor = () => {
+    editingModelProviderIndex = null;
+    render();
+  };
+  document.querySelector<HTMLButtonElement>("#close-model-provider-editor")?.addEventListener("click", closeModelProviderEditor);
+  document.querySelector<HTMLButtonElement>("#cancel-model-provider-editor")?.addEventListener("click", closeModelProviderEditor);
+  document.querySelector<HTMLElement>("#model-provider-editor-backdrop")?.addEventListener("click", (event) => {
+    if (event.target === event.currentTarget) closeModelProviderEditor();
+  });
+  document.querySelector<HTMLButtonElement>("#delete-model-provider")?.addEventListener("click", async () => {
+    if (editingModelProviderIndex === null || editingModelProviderIndex === "new") return;
+    const providers = modelProviders(snapshot.config);
+    const provider = providers[editingModelProviderIndex];
+    if (!provider || providers.length <= 1 || !window.confirm(`确认删除模型 Provider“${provider.name || provider.id}”？`)) return;
+    await withUiPending("save-model-provider", async () => {
+      const next = structuredClone(snapshot.config);
+      next.model.providers = modelProviders(next).filter((_, index) => index !== editingModelProviderIndex);
+      syncLegacyModelProviderFields(next);
+      snapshot = await window.quarkfanTools.saveConfig(next);
+      editingModelProviderIndex = null;
+      setUiFeedback("success", "模型 Provider 已删除", provider.name || provider.id);
+    });
+  });
+  document.querySelector<HTMLFormElement>("#model-provider-editor-form")?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const providers = modelProviders(snapshot.config);
+    const index = editingModelProviderIndex === "new" ? providers.length : editingModelProviderIndex;
+    if (index === null) return;
+    const id = sanitizeModelProviderId(String(form.get("modelProviderId") ?? ""), index);
+    if (providers.some((provider, providerIndex) => provider.id === id && providerIndex !== index)) {
+      setUiFeedback("error", "Provider ID 已存在", `请更换“${id}”后再保存。`);
+      render();
+      return;
+    }
+    const provider: ModelProviderConfig = {
+      id,
+      name: String(form.get("modelProviderName") ?? "").trim() || `Provider ${index + 1}`,
+      enabled: String(form.get("modelProviderEnabled") ?? "true") === "true",
+      baseUrl: String(form.get("modelProviderBaseUrl") ?? "").trim(),
+      model: String(form.get("modelProviderModel") ?? "").trim(),
+      apiKey: String(form.get("modelProviderApiKey") ?? ""),
+      apiKeyEnv: String(form.get("modelProviderApiKeyEnv") ?? "").trim() || "ANTHROPIC_AUTH_TOKEN",
+      compatibilityMode: String(form.get("modelProviderCompatibilityMode") ?? "anthropic") === "openai" ? "openai" : "anthropic",
+      multimodalEnabled: String(form.get("modelProviderMultimodal") ?? "true") !== "false"
+    };
+    await withUiPending("save-model-provider", async () => {
+      const next = structuredClone(snapshot.config);
+      const nextProviders = [...modelProviders(next)];
+      if (editingModelProviderIndex === "new") nextProviders.push(provider);
+      else nextProviders[index] = provider;
+      next.model.providers = nextProviders;
+      syncLegacyModelProviderFields(next);
+      snapshot = await window.quarkfanTools.saveConfig(next);
+      editingModelProviderIndex = null;
+      setUiFeedback("success", "模型 Provider 已保存", provider.name);
     });
   });
   document.querySelector<HTMLFormElement>("#config-form")?.addEventListener("submit", async (event) => {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
     const next = structuredClone(snapshot.config);
+    const hasFormField = (name: string) => form.has(name);
     const providerIds = form.getAll("modelProviderId").map(String);
     const providerNames = form.getAll("modelProviderName").map(String);
     const providerEnabled = form.getAll("modelProviderEnabled").map(String);
@@ -3885,104 +7346,106 @@ function bindEvents(): void {
     const providerApiKeyEnvs = form.getAll("modelProviderApiKeyEnv").map(String);
     const providerCompatibilityModes = form.getAll("modelProviderCompatibilityMode").map(String);
     const providerMultimodal = form.getAll("modelProviderMultimodal").map(String);
-    next.model.providers = providerIds.map((id, index) => ({
-      id: sanitizeModelProviderId(id, index),
-      name: providerNames[index]?.trim() || `Provider ${index + 1}`,
-      enabled: providerEnabled[index] !== "false",
-      baseUrl: providerBaseUrls[index]?.trim() ?? "",
-      model: providerModels[index]?.trim() ?? "",
-      apiKey: providerApiKeys[index] ?? "",
-      apiKeyEnv: providerApiKeyEnvs[index]?.trim() || "ANTHROPIC_AUTH_TOKEN",
-      compatibilityMode: providerCompatibilityModes[index] === "openai" ? "openai" : "anthropic",
-      multimodalEnabled: providerMultimodal[index] !== "false"
-    }));
-    if (next.model.providers.length === 0) {
-      next.model.providers = [{
-        id: "provider-1",
-        name: "Provider 1",
-        enabled: true,
-        baseUrl: "",
-        model: "",
-        apiKey: "",
-        apiKeyEnv: "ANTHROPIC_AUTH_TOKEN",
-        compatibilityMode: "anthropic",
-        multimodalEnabled: true
-      }];
+    if (providerIds.length > 0) {
+      next.model.providers = providerIds.map((id, index) => ({
+        id: sanitizeModelProviderId(id, index),
+        name: providerNames[index]?.trim() || `Provider ${index + 1}`,
+        enabled: providerEnabled[index] !== "false",
+        baseUrl: providerBaseUrls[index]?.trim() ?? "",
+        model: providerModels[index]?.trim() ?? "",
+        apiKey: providerApiKeys[index] ?? "",
+        apiKeyEnv: providerApiKeyEnvs[index]?.trim() || "ANTHROPIC_AUTH_TOKEN",
+        compatibilityMode: providerCompatibilityModes[index] === "openai" ? "openai" : "anthropic",
+        multimodalEnabled: providerMultimodal[index] !== "false"
+      }));
+      if (next.model.providers.length === 0) {
+        next.model.providers = [{
+          id: "provider-1",
+          name: "Provider 1",
+          enabled: true,
+          baseUrl: "",
+          model: "",
+          apiKey: "",
+          apiKeyEnv: "ANTHROPIC_AUTH_TOKEN",
+          compatibilityMode: "anthropic",
+          multimodalEnabled: true
+        }];
+      }
+      syncLegacyModelProviderFields(next);
     }
-    const primaryProvider = next.model.providers.find((provider) => provider.enabled) ?? next.model.providers[0];
-    next.model.providerId = primaryProvider?.id ?? "";
-    next.model.providerName = primaryProvider?.name ?? "";
-    next.model.baseUrl = primaryProvider?.baseUrl ?? "";
-    next.model.model = primaryProvider?.model ?? "";
-    next.model.apiKey = primaryProvider?.apiKey ?? "";
-    next.model.apiKeyEnv = primaryProvider?.apiKeyEnv ?? "ANTHROPIC_AUTH_TOKEN";
-    next.model.multimodalEnabled = primaryProvider?.multimodalEnabled ?? true;
-    next.model.strategy = {
-      mode: String(form.get("modelProviderStrategy") ?? "round-robin") === "random" ? "random" : "round-robin",
-      failoverOnFailure: String(form.get("modelProviderFailover") ?? "false") === "true"
-    };
-    next.ui.theme = String(form.get("uiTheme") ?? "system") as AppConfig["ui"]["theme"];
-    next.runtime.maxConcurrentTasks = Math.max(1, Math.min(20, Number(form.get("maxConcurrentTasks") ?? 2) || 2));
-    next.runtime.maxAgentTurns = Math.max(10, Math.min(100, Number(form.get("maxAgentTurns") ?? 60) || 60));
-    next.runtime.browserAgentApprovalTtlMinutes = Math.max(1, Math.min(1440, Number(form.get("browserAgentApprovalTtlMinutes") ?? 30) || 30));
-    next.runtime.browserWorkflowGovernance = {
-      enabled: String(form.get("browserWorkflowGovernanceEnabled") ?? "true") === "true",
-      defaultRuntimeOnly: String(form.get("browserWorkflowDefaultRuntimeOnly") ?? "true") === "true",
-      defaultForbiddenTools: parseGovernanceList(form.get("browserWorkflowDefaultForbiddenTools")),
-      defaultConfirmationMode: String(form.get("browserWorkflowDefaultConfirmationMode") ?? "runtime-owner-approval").trim() || "runtime-owner-approval",
-      genericBackofficeTriggers: parseGovernanceList(form.get("browserWorkflowBackofficeTriggers")),
-      browserIntentTriggers: parseGovernanceList(form.get("browserWorkflowIntentTriggers")),
-      manualAuthTriggers: parseGovernanceList(form.get("browserWorkflowManualAuthTriggers")),
-      sensitiveActionTriggers: parseGovernanceList(form.get("browserWorkflowSensitiveActionTriggers"))
-    } satisfies BrowserWorkflowGovernanceConfig;
-    next.runtime.customAppArtifacts = {
-      autoCleanup: String(form.get("customAppArtifactsAutoCleanup") ?? "false") === "true",
-      retentionDays: Math.max(1, Math.min(90, Number(form.get("customAppArtifactsRetentionDays") ?? 7) || 7))
-    };
+    if (hasFormField("modelProviderStrategy") || hasFormField("modelProviderFailover")) {
+      next.model.strategy = {
+        mode: String(form.get("modelProviderStrategy") ?? next.model.strategy?.mode ?? "round-robin") === "random" ? "random" : "round-robin",
+        failoverOnFailure: hasFormField("modelProviderFailover") ? String(form.get("modelProviderFailover")) === "true" : Boolean(next.model.strategy?.failoverOnFailure)
+      };
+    }
+    if (hasFormField("uiTheme")) next.ui.theme = String(form.get("uiTheme") ?? next.ui.theme) as AppConfig["ui"]["theme"];
+    if (hasFormField("maxConcurrentTasks")) next.runtime.maxConcurrentTasks = Math.max(1, Math.min(20, Number(form.get("maxConcurrentTasks") ?? next.runtime.maxConcurrentTasks) || next.runtime.maxConcurrentTasks));
+    if (hasFormField("maxAgentTurns")) next.runtime.maxAgentTurns = Math.max(10, Math.min(100, Number(form.get("maxAgentTurns") ?? next.runtime.maxAgentTurns ?? 60) || next.runtime.maxAgentTurns || 60));
+    if (hasFormField("browserAgentApprovalTtlMinutes")) next.runtime.browserAgentApprovalTtlMinutes = Math.max(1, Math.min(1440, Number(form.get("browserAgentApprovalTtlMinutes") ?? next.runtime.browserAgentApprovalTtlMinutes ?? 30) || next.runtime.browserAgentApprovalTtlMinutes || 30));
+    if (hasFormField("browserWorkflowGovernanceEnabled")) {
+      next.runtime.browserWorkflowGovernance = {
+        enabled: String(form.get("browserWorkflowGovernanceEnabled") ?? "true") === "true",
+        defaultRuntimeOnly: String(form.get("browserWorkflowDefaultRuntimeOnly") ?? "true") === "true",
+        defaultForbiddenTools: parseGovernanceList(form.get("browserWorkflowDefaultForbiddenTools")),
+        defaultConfirmationMode: String(form.get("browserWorkflowDefaultConfirmationMode") ?? "runtime-owner-approval").trim() || "runtime-owner-approval",
+        genericBackofficeTriggers: parseGovernanceList(form.get("browserWorkflowBackofficeTriggers")),
+        browserIntentTriggers: parseGovernanceList(form.get("browserWorkflowIntentTriggers")),
+        manualAuthTriggers: parseGovernanceList(form.get("browserWorkflowManualAuthTriggers")),
+        sensitiveActionTriggers: parseGovernanceList(form.get("browserWorkflowSensitiveActionTriggers"))
+      } satisfies BrowserWorkflowGovernanceConfig;
+    }
+    if (hasFormField("customAppArtifactsAutoCleanup") || hasFormField("customAppArtifactsRetentionDays")) {
+      next.runtime.customAppArtifacts = {
+        autoCleanup: String(form.get("customAppArtifactsAutoCleanup") ?? String(Boolean(next.runtime.customAppArtifacts?.autoCleanup))) === "true",
+        retentionDays: Math.max(1, Math.min(90, Number(form.get("customAppArtifactsRetentionDays") ?? next.runtime.customAppArtifacts?.retentionDays ?? 7) || next.runtime.customAppArtifacts?.retentionDays || 7))
+      };
+    }
     next.runtime.customAppReplyProcessing = {
       mode: "raw",
       prompt: "",
       maxInputChars: 12000
     };
-    next.mcpServers = [...document.querySelectorAll<HTMLInputElement>("[data-mcp-name]")]
-      .map((input, index) => {
-        const id = document.querySelector<HTMLInputElement>(`[data-mcp-id="${index}"]`)?.value.trim() || "";
-        const name = input.value.trim();
-        const transport = (document.querySelector<HTMLSelectElement>(`[data-mcp-transport="${index}"]`)?.value ?? "stdio") as "stdio" | "http" | "sse";
-        const command = document.querySelector<HTMLInputElement>(`[data-mcp-command="${index}"]`)?.value.trim() || "";
-        const url = document.querySelector<HTMLInputElement>(`[data-mcp-url="${index}"]`)?.value.trim() || "";
-        if (!id || !name) return null;
-        return {
-          id,
-          name,
-          enabled: (document.querySelector<HTMLSelectElement>(`[data-mcp-enabled="${index}"]`)?.value ?? "true") === "true",
-          transport,
-          command,
-          args: (document.querySelector<HTMLInputElement>(`[data-mcp-args="${index}"]`)?.value ?? "").split(/\s+/).map((item) => item.trim()).filter(Boolean),
-          url: url || undefined,
-          env: (document.querySelector<HTMLInputElement>(`[data-mcp-env="${index}"]`)?.value ?? "")
-            .split(/\n+/)
-            .map((line) => line.trim())
-            .filter(Boolean)
-            .map((line) => {
-              const [name, ...rest] = line.split("=");
-              return { name: name.trim(), value: rest.join("=").trim() };
-            })
-            .filter((item) => item.name),
-          timeoutMs: Math.max(1000, Number(document.querySelector<HTMLInputElement>(`[data-mcp-timeout="${index}"]`)?.value ?? 0) || 0) || undefined,
-          alwaysLoad: (document.querySelector<HTMLSelectElement>(`[data-mcp-always-load="${index}"]`)?.value ?? "false") === "true",
-          description: document.querySelector<HTMLInputElement>(`[data-mcp-description="${index}"]`)?.value.trim() || undefined
-        };
-      })
-      .filter((server): server is AppConfig["mcpServers"][number] => Boolean(server));
-    next.skillMarket.enabled = String(form.get("marketEnabled") ?? "false") === "true";
-    next.skillMarket.repositoryUrl = String(form.get("marketRepositoryUrl") ?? "");
-    next.skillMarket.branch = String(form.get("marketBranch") ?? "main");
-    next.skillMarket.token = String(form.get("marketToken") ?? "");
+    if (document.querySelector<HTMLInputElement>("[data-mcp-name]")) {
+      next.mcpServers = [...document.querySelectorAll<HTMLInputElement>("[data-mcp-name]")]
+        .map((input, index) => {
+          const id = document.querySelector<HTMLInputElement>(`[data-mcp-id="${index}"]`)?.value.trim() || "";
+          const name = input.value.trim();
+          const transport = (document.querySelector<HTMLSelectElement>(`[data-mcp-transport="${index}"]`)?.value ?? "stdio") as "stdio" | "http" | "sse";
+          const command = document.querySelector<HTMLInputElement>(`[data-mcp-command="${index}"]`)?.value.trim() || "";
+          const url = document.querySelector<HTMLInputElement>(`[data-mcp-url="${index}"]`)?.value.trim() || "";
+          if (!id || !name) return null;
+          return {
+            id,
+            name,
+            enabled: (document.querySelector<HTMLSelectElement>(`[data-mcp-enabled="${index}"]`)?.value ?? "true") === "true",
+            transport,
+            command,
+            args: (document.querySelector<HTMLInputElement>(`[data-mcp-args="${index}"]`)?.value ?? "").split(/\s+/).map((item) => item.trim()).filter(Boolean),
+            url: url || undefined,
+            env: (document.querySelector<HTMLInputElement>(`[data-mcp-env="${index}"]`)?.value ?? "")
+              .split(/\n+/)
+              .map((line) => line.trim())
+              .filter(Boolean)
+              .map((line) => {
+                const [name, ...rest] = line.split("=");
+                return { name: name.trim(), value: rest.join("=").trim() };
+              })
+              .filter((item) => item.name),
+            timeoutMs: Math.max(1000, Number(document.querySelector<HTMLInputElement>(`[data-mcp-timeout="${index}"]`)?.value ?? 0) || 0) || undefined,
+            alwaysLoad: (document.querySelector<HTMLSelectElement>(`[data-mcp-always-load="${index}"]`)?.value ?? "false") === "true",
+            description: document.querySelector<HTMLInputElement>(`[data-mcp-description="${index}"]`)?.value.trim() || undefined
+          };
+        })
+        .filter((server): server is AppConfig["mcpServers"][number] => Boolean(server));
+    }
+    if (hasFormField("marketEnabled")) next.skillMarket.enabled = String(form.get("marketEnabled") ?? "false") === "true";
+    if (hasFormField("marketRepositoryUrl")) next.skillMarket.repositoryUrl = String(form.get("marketRepositoryUrl") ?? "");
+    if (hasFormField("marketBranch")) next.skillMarket.branch = String(form.get("marketBranch") ?? "main");
+    if (hasFormField("marketToken")) next.skillMarket.token = String(form.get("marketToken") ?? "");
     await withUiPending("save-config", async () => {
       snapshot = await window.quarkfanTools.saveConfig(next);
       mcpDiagnostics = await window.quarkfanTools.mcpDiagnostics();
-      activeView = "console";
     });
   });
 }
@@ -4026,19 +7489,206 @@ function setVisibleBotSkills(botId: string, checked: boolean): void {
   });
 }
 
-async function withUiPending(id: string, work: () => Promise<void>): Promise<void> {
+async function withUiPending(id: string, work: () => Promise<void>, options: { beforeRender?: () => void } = {}): Promise<void> {
   pendingUiActions.add(id);
+  options.beforeRender?.();
   render();
   try {
     await work();
   } finally {
     pendingUiActions.delete(id);
+    options.beforeRender?.();
     render();
   }
 }
 
+function installOfficePreviewBridgeIfNeeded(): void {
+  if (window.quarkfanTools || new URLSearchParams(window.location.search).get("preview") !== "office") return;
+  const now = new Date().toISOString();
+  const previewBot = (id: string, name: string): BotConfig => ({
+    id,
+    name,
+    enabled: true,
+    provider: "lark",
+    cliPath: "",
+    profile: "default",
+    appId: `app_${id}`,
+    appSecret: "secret",
+    receiveIdentity: "bot",
+    replyIdentity: "bot",
+    eventTypes: ["im.message.receive_v1"],
+    skillNames: ["browser-workflow-kit"],
+    capabilityRefs: [{ kind: "skill", id: "browser-workflow-kit", enabled: true }],
+    commandBindings: [],
+    scheduledTasks: [],
+    pendingReaction: "",
+    ownerOpenId: "ou_owner",
+    showProgress: true
+  } as BotConfig);
+  const bots = [
+    previewBot("oms", "OMS巡检"),
+    previewBot("mobiao", "魔表同步"),
+    previewBot("assets", "素材归档"),
+    previewBot("support", "客服问答"),
+    previewBot("alert", "异常处理"),
+    previewBot("sleep", "休眠备用")
+  ];
+  let tick = 0;
+  let previewSnapshot = {
+    running: true,
+    runningBotIds: ["oms", "mobiao", "assets", "support", "alert"],
+    connectedBotIds: ["oms", "mobiao", "assets", "support", "alert"],
+    activeTasks: 1,
+    queuedTasks: 2,
+    activeScheduledTasks: [{ botId: "oms", botName: "OMS巡检", taskId: "preview-oms", taskName: "对话触发 OMS 巡检", startedAt: now, trigger: "manual" }],
+    skills: [{ name: "browser-workflow-kit", source: "local", description: "Browser Workflow Kit", hasReadme: true, hasBrowserWorkflow: true }],
+    customApps: [],
+    suites: [],
+    capabilities: [{ kind: "skill", id: "browser-workflow-kit", label: "Browser Workflow Kit", enabled: true }],
+    capabilityDiagnostics: [],
+    config: {
+      bots,
+      mcpServers: [],
+      ui: { theme: "dark" },
+      skillMarket: { enabled: false, repositoryUrl: "", branch: "main", token: "" },
+      model: {
+        providerId: "anthropic",
+        providerName: "Anthropic-compatible",
+        baseUrl: "https://example.invalid",
+        model: "claude-sonnet",
+        apiKeyEnv: "ANTHROPIC_AUTH_TOKEN",
+        apiKey: "mock-key",
+        multimodalEnabled: true,
+        providers: [],
+        strategy: { mode: "round-robin", failoverOnFailure: true }
+      },
+      runtime: { sandbox: "workspace-write", maxConcurrentTasks: 2, agentMaxTurns: 20, browserAgentApprovalTtlMinutes: 20 },
+      modelProviders: [],
+      customApps: [],
+      suites: [],
+      skills: {},
+      browserWorkflowGovernance: {}
+    }
+  } as unknown as RuntimeSnapshot;
+  let previewLogs: LogEntry[] = [
+    { id: "preview-1", time: now, level: "info", botId: "oms", message: "收到对话任务，准备领取", detail: "任务送货单元进入 Task Pickup" },
+    { id: "preview-2", time: now, level: "info", botId: "mobiao", message: "监听中，等待新消息", detail: "在 Rest 区待命" },
+    { id: "preview-3", time: now, level: "error", botId: "alert", message: "外部认证等待超时", detail: "异常任务投递到 Exception，机器人返回 Rest Bay" }
+  ];
+  const snapshotCallbacks: Array<(value: RuntimeSnapshot) => void> = [];
+  const logCallbacks: Array<(value: LogEntry) => void> = [];
+  const emptyStorage = {
+    totalBytes: 0,
+    conversationBytes: 0,
+    cacheBytes: 0,
+    messageCursorBytes: 0,
+    customAppArtifactBytes: 0,
+    customAppArtifactCount: 0,
+    expiredCustomAppArtifactCount: 0,
+    sessionCount: 0,
+    expiredSessionCount: 0,
+    botCount: 0,
+    sessions: [],
+    cacheEntries: [],
+    customAppArtifacts: []
+  } as unknown as StorageStats;
+  const pushPreview = () => {
+    tick += 1;
+    const activeBot = tick % 3 === 0 ? "assets" : tick % 3 === 1 ? "oms" : "mobiao";
+    const taskName = activeBot === "oms" ? "对话触发 OMS 巡检" : activeBot === "mobiao" ? "对话触发表单回写" : "对话触发素材归档";
+    previewSnapshot = {
+      ...previewSnapshot,
+      runningBotIds: tick % 4 === 0 ? ["oms", "mobiao", "assets", "support"] : ["oms", "mobiao", "assets", "support", "alert"],
+      connectedBotIds: tick % 4 === 0 ? ["oms", "mobiao", "assets", "support"] : ["oms", "mobiao", "assets", "support", "alert"],
+      activeTasks: 1,
+      queuedTasks: tick % 2 === 0 ? 1 : 2,
+      activeScheduledTasks: [{ botId: activeBot, botName: bots.find((bot) => bot.id === activeBot)?.name ?? activeBot, taskId: `preview-${tick}`, taskName, startedAt: new Date().toISOString(), trigger: "manual" }]
+    } as RuntimeSnapshot;
+    const log = { id: `preview-log-${tick}`, time: new Date().toISOString(), level: "info", botId: activeBot, message: `收到对话：${taskName}`, detail: "先到 Task Pickup 领取任务，再进入 Active Work 工位" } as LogEntry;
+    previewLogs = [...previewLogs.slice(-20), log];
+    snapshotCallbacks.forEach((callback) => callback(previewSnapshot));
+    logCallbacks.forEach((callback) => callback(log));
+  };
+  window.setInterval(pushPreview, 9000);
+  window.quarkfanTools = {
+    snapshot: async () => previewSnapshot,
+    logs: async () => previewLogs,
+    storageStats: async () => emptyStorage,
+    scheduledRuns: async () => [],
+    mcpDiagnostics: async () => [],
+    capabilityAudit: async () => ({ records: [], summary: { total: 0, byBot: [], byKind: [], byPolicy: [] } } as unknown as CapabilityAuditReport),
+    platformDiagnostics: async () => [],
+    appInfo: async () => ({ version: "2.3.2", releases: [] } as unknown as AppInfo),
+    assistantState: async () => ({ chats: [], drafts: [] }),
+    assistantSendMessage: async () => ({ state: { chats: [], drafts: [] } } as never),
+    assistantDraft: async () => null as never,
+    assistantDeleteChat: async () => ({ chats: [], drafts: [] }),
+    assistantApplyConfigDraft: async () => previewSnapshot,
+    builderState: async () => ({ chats: [], drafts: [], skillTargets: [], browserWorkflowTargets: [] }),
+    builderSendMessage: async () => ({ state: { chats: [], drafts: [], skillTargets: [], browserWorkflowTargets: [] } } as never),
+    builderCreateBrowserSkillDraft: async () => null as never,
+    builderDraft: async () => null as never,
+    builderPublishSkillDraft: async () => ({ snapshot: previewSnapshot, draft: null }) as never,
+    builderApplyConfigDraft: async () => previewSnapshot,
+    builderRunAuthExploration: async () => ({ status: "planned", steps: [] } as never),
+    storageSessionDetail: async () => null as never,
+    storageChatSessionDetails: async () => [],
+    skillPreview: async () => null as never,
+    reviewSkill: async () => null as never,
+    applySkillReviewFix: async () => ({ snapshot: previewSnapshot, result: null }) as never,
+    customAppPreview: async () => null as never,
+    suitePreview: async () => null as never,
+    showResourceInFolder: async () => undefined,
+    clearExpiredStorage: async () => emptyStorage,
+    clearSelectedStorage: async () => emptyStorage,
+    clearAllSessionStorage: async () => emptyStorage,
+    clearFileCacheStorage: async () => emptyStorage,
+    clearMessageCursorStorage: async () => emptyStorage,
+    clearFileCacheEntryStorage: async () => emptyStorage,
+    clearFileCacheEntriesStorage: async () => emptyStorage,
+    repairFileCacheStorage: async () => emptyStorage,
+    clearCustomAppArtifactsStorage: async () => emptyStorage,
+    clearExpiredCustomAppArtifactsStorage: async () => emptyStorage,
+    clearSelectedCustomAppArtifactsStorage: async () => emptyStorage,
+    startBot: async () => previewSnapshot,
+    stopBot: async () => previewSnapshot,
+    backfillBot: async () => ({ queued: 0, chats: 0 }),
+    selectLocalBotChatAttachments: async () => [],
+    sendLocalBotMessage: async () => ({ ok: true, sessionId: "local:direct" } as never),
+    saveConfig: async (config) => ({ ...previewSnapshot, config }),
+    importSkill: async () => previewSnapshot,
+    importCustomApp: async () => previewSnapshot,
+    upgradeCustomApp: async () => previewSnapshot,
+    applyCustomAppUpgrade: async () => previewSnapshot,
+    removeCustomApp: async () => previewSnapshot,
+    saveCustomAppManifest: async () => previewSnapshot,
+    copyCustomAppTemplate: async () => previewSnapshot,
+    importSuite: async () => previewSnapshot,
+    upgradeSuite: async () => previewSnapshot,
+    removeSuite: async () => previewSnapshot,
+    saveSuiteManifest: async () => previewSnapshot,
+    copySuiteTemplate: async () => previewSnapshot,
+    syncSkillMarket: async () => previewSnapshot,
+    removeLocalSkill: async () => previewSnapshot,
+    loginLarkUser: async () => undefined,
+    larkUserAuthStatus: async () => ({ loggedIn: false, scopes: [] } as never),
+    larkChatList: async () => ({ chats: [] }),
+    initWeComCli: async () => ({ output: "" }),
+    weComChatList: async () => ({ chats: [] }),
+    onSnapshot: (callback) => {
+      snapshotCallbacks.push(callback);
+      return () => undefined;
+    },
+    onLog: (callback) => {
+      logCallbacks.push(callback);
+      return () => undefined;
+    }
+  };
+}
+
 async function bootstrap(): Promise<void> {
-  [snapshot, logs, storage, scheduledRuns, mcpDiagnostics, capabilityAudit, platformDiagnostics, applicationInfo] = await Promise.all([
+  installOfficePreviewBridgeIfNeeded();
+  [snapshot, logs, storage, scheduledRuns, mcpDiagnostics, capabilityAudit, platformDiagnostics, applicationInfo, systemAssistant, builder] = await Promise.all([
     window.quarkfanTools.snapshot(),
     window.quarkfanTools.logs(),
     window.quarkfanTools.storageStats(),
@@ -4046,20 +7696,52 @@ async function bootstrap(): Promise<void> {
     window.quarkfanTools.mcpDiagnostics(),
     window.quarkfanTools.capabilityAudit(),
     window.quarkfanTools.platformDiagnostics(),
-    window.quarkfanTools.appInfo()
+    window.quarkfanTools.appInfo(),
+    window.quarkfanTools.assistantState(),
+    window.quarkfanTools.builderState()
   ]);
   window.quarkfanTools.onSnapshot((value) => {
     snapshot = value;
     if (!selectedBotId && snapshot.config.bots[0]) selectedBotId = snapshot.config.bots[0].id;
+    if (localBotChatModalBotId) {
+      const botExists = snapshot.config.bots.some((bot) => bot.id === localBotChatModalBotId);
+      if (botExists) {
+        selectedBotId = localBotChatModalBotId;
+        activeView = "console";
+      } else {
+        localBotChatModalBotId = "";
+        localBotChatAttachments = [];
+      }
+    }
+    if (refreshOfficeAnimationRuntime()) return;
     render();
   });
   window.quarkfanTools.onLog((entry) => {
     logs = [...logs.slice(-499), entry];
+    if (refreshOfficeAnimationRuntime()) return;
     render();
   });
   document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && editingModelProviderIndex !== null) {
+      editingModelProviderIndex = null;
+      render();
+      return;
+    }
     if (event.key === "Escape" && showReleaseNotes) closeReleaseNotes();
     if (event.key === "Escape" && showManual) closeManual();
+    if (event.key === "Escape" && editingFastWorkflowId) {
+      if (draftFastWorkflowIds.delete(editingFastWorkflowId)) {
+        const next = structuredClone(snapshot.config);
+        next.fastWorkflows = (next.fastWorkflows ?? []).filter((item) => item.id !== editingFastWorkflowId);
+        snapshot = { ...snapshot, config: next };
+      }
+      editingFastWorkflowId = "";
+      render();
+    }
+    if (event.key === "Escape" && showSystemAssistant) {
+      showSystemAssistant = false;
+      render();
+    }
   });
   systemThemeMedia.addEventListener("change", () => {
     if (snapshot.config.ui.theme !== "system") return;

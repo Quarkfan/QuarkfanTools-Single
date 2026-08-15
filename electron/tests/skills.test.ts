@@ -61,6 +61,7 @@ test("discovers built-in yld365 oms assistant skill", async () => {
   const oms = skills.find((skill) => skill.name === "yld365-oms-assistant");
   assert.ok(oms);
   assert.equal(oms.source, "builtin");
+  assert.equal(oms.hasBrowserWorkflow, true);
   assert.match(oms.description, /OMS|a\.yld365\.cn|扫码/);
   const skillText = await readFile(path.resolve("builtin-skills/yld365-oms-assistant/SKILL.md"), "utf8");
   assert.match(skillText, /https:\/\/a\.yld365\.cn\/login\/login/);
@@ -89,6 +90,7 @@ test("discovers built-in yld365 mobiao assistant skill", async () => {
   const mobiao = skills.find((skill) => skill.name === "yld365-mobiao-assistant");
   assert.ok(mobiao);
   assert.equal(mobiao.source, "builtin");
+  assert.equal(mobiao.hasBrowserWorkflow, true);
   assert.match(mobiao.description, /魔表|魔介魔数据|f-admin\.yld365\.cn/);
   const skillText = await readFile(path.resolve("builtin-skills/yld365-mobiao-assistant/SKILL.md"), "utf8");
   assert.match(skillText, /https:\/\/f-admin\.yld365\.cn\/login/);

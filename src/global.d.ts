@@ -1,4 +1,4 @@
-import type { AppConfig, AppInfo, CapabilityAuditReport, CustomAppPreview, LarkChatListResult, LarkUserOAuthStatus, LogEntry, McpServerDiagnostic, PlatformConnectorDiagnostic, RuntimeSnapshot, ScheduledTaskRunSummary, SkillReviewResult, SkillPreview, StorageSessionDetail, StorageStats, SuitePreview, WeComChatListResult } from "../electron/types";
+import type { AppConfig, AppInfo, AuthExplorationReport, BrowserSkillBuilderInput, BuilderChatResponse, BuilderDraft, BuilderState, CapabilityAuditReport, CustomAppPreview, LarkChatListResult, LarkUserOAuthStatus, LocalBotChatAttachmentInput, LocalBotChatResult, LogEntry, McpServerDiagnostic, PlatformConnectorDiagnostic, RuntimeSnapshot, ScheduledTaskRunSummary, SkillReviewResult, SkillPreview, StorageSessionDetail, StorageStats, SuitePreview, SystemAssistantChatResponse, SystemAssistantDraft, SystemAssistantState, WeComChatListResult } from "../electron/types";
 
 declare global {
   interface Window {
@@ -14,6 +14,18 @@ declare global {
       platformDiagnostics(): Promise<PlatformConnectorDiagnostic[]>;
       capabilityAudit(): Promise<CapabilityAuditReport>;
       appInfo(): Promise<AppInfo>;
+      assistantState(): Promise<SystemAssistantState>;
+      assistantSendMessage(chatId: string | undefined, text: string): Promise<SystemAssistantChatResponse>;
+      assistantDraft(id: string): Promise<SystemAssistantDraft>;
+      assistantDeleteChat(id: string): Promise<SystemAssistantState>;
+      assistantApplyConfigDraft(id: string): Promise<RuntimeSnapshot>;
+      builderState(): Promise<BuilderState>;
+      builderSendMessage(chatId: string | undefined, text: string, options?: { targetSkillName?: string; mode?: "create-skill" | "create-browser" | "revise-skill" | "revise-browser" | "config" }): Promise<BuilderChatResponse>;
+      builderCreateBrowserSkillDraft(input: BrowserSkillBuilderInput): Promise<BuilderDraft>;
+      builderDraft(id: string): Promise<BuilderDraft>;
+      builderPublishSkillDraft(id: string): Promise<{ snapshot: RuntimeSnapshot; draft: BuilderDraft }>;
+      builderApplyConfigDraft(id: string): Promise<RuntimeSnapshot>;
+      builderRunAuthExploration(input: { draftId: string; execute?: boolean; allowManagedBrowser?: boolean; allowUserChrome?: boolean; credentialsMode?: "provided" | "manual" | "none" }): Promise<AuthExplorationReport>;
       storageStats(): Promise<StorageStats>;
       storageSessionDetail(id: string): Promise<StorageSessionDetail>;
       storageChatSessionDetails(botId: string, chatId: string): Promise<StorageSessionDetail[]>;
@@ -37,10 +49,13 @@ declare global {
       startBot(botId: string): Promise<RuntimeSnapshot>;
       stopBot(botId: string): Promise<RuntimeSnapshot>;
       backfillBot(botId: string): Promise<{ queued: number; chats: number }>;
+      selectLocalBotChatAttachments(): Promise<LocalBotChatAttachmentInput[]>;
+      sendLocalBotMessage(botId: string, text: string, attachments?: LocalBotChatAttachmentInput[]): Promise<LocalBotChatResult>;
       saveConfig(config: AppConfig): Promise<RuntimeSnapshot>;
       importSkill(): Promise<RuntimeSnapshot>;
       importCustomApp(): Promise<RuntimeSnapshot>;
       upgradeCustomApp(): Promise<RuntimeSnapshot>;
+      applyCustomAppUpgrade(id: string, upgradeId: string): Promise<RuntimeSnapshot>;
       removeCustomApp(id: string): Promise<RuntimeSnapshot>;
       saveCustomAppManifest(id: string, manifestText: string): Promise<RuntimeSnapshot>;
       copyCustomAppTemplate(id: string, newId: string): Promise<RuntimeSnapshot>;

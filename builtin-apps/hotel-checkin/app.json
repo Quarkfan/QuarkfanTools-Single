@@ -1,0 +1,40 @@
+{
+  "id": "template.hotel-checkin",
+  "name": "活动酒店签到模板",
+  "description": "从当前发送者最近的飞书图片中提取证件号和房号，精确匹配报名与分房信息，原子更新两张电子表格并回复姓名、房号和衣服尺码。",
+  "version": "0.3.3",
+  "entry": {
+    "type": "node",
+    "command": "node",
+    "args": ["index.js"]
+  },
+  "capabilities": {
+    "agentCallable": false,
+    "commandCallable": true,
+    "scheduledCallable": false,
+    "hasUi": false
+  },
+  "permissions": {
+    "network": false,
+    "filesystem": ["workspace"],
+    "requiresOwnerApproval": false,
+    "commandApproval": "direct"
+  },
+  "contextPolicy": {
+    "recentImages": {
+      "enabled": true,
+      "maxMessages": 20,
+      "sameSender": true,
+      "beforeTrigger": true
+    }
+  },
+  "hotelCheckin": {
+    "writeEnabled": false,
+    "spreadsheetToken": "Qufis4XYOh1MNrtgDOIcYnuNnyb",
+    "sheets": {
+      "registration": { "sheetId": "b2db95", "range": "A2:O80", "nameColumn": "A", "statusColumn": "B", "idColumn": "G", "sizeColumn": "O" },
+      "room": { "sheetId": "mODdYl", "range": "A1:N50", "guest1NameColumn": "B", "guest1StatusColumn": "C", "guest1IdColumn": "F", "guest2NameColumn": "G", "guest2StatusColumn": "H", "guest2IdColumn": "K", "actualRoomColumn": "N" }
+    },
+    "statusValue": "已签到"
+  }
+}

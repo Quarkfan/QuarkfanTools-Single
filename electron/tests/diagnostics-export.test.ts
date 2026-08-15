@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createZipBuffer, redactDiagnosticsValue } from "../diagnostics-export.js";
+import { createZipBuffer, redactDiagnosticsText, redactDiagnosticsValue } from "../diagnostics-export.js";
 
 test("redacts sensitive diagnostics fields recursively", () => {
   const redacted = redactDiagnosticsValue({
@@ -21,6 +21,17 @@ test("redacts sensitive diagnostics fields recursively", () => {
   assert.equal(redacted.appSecret, "[REDACTED]");
   assert.deepEqual(redacted.nested, { refreshToken: "[REDACTED]", safe: "value" });
   assert.deepEqual(redacted.providers, [{ name: "provider", apiKeyEnv: "[REDACTED]", apiKey: "[REDACTED]" }]);
+});
+
+test("redacts websocket credentials embedded in diagnostic log strings", () => {
+  const source = "connected to wss://example.test/ws?device_id=123&access_key=secret-value&ticket=ticket-value [conn_id=123]";
+  const redacted = redactDiagnosticsText(source);
+  assert.equal(redacted.includes("device_id=123"), true);
+  assert.equal(redacted.includes("conn_id=123"), true);
+  assert.equal(redacted.includes("secret-value"), false);
+  assert.equal(redacted.includes("ticket-value"), false);
+  assert.match(redacted, /access_key=\[REDACTED\]/);
+  assert.match(redacted, /ticket=\[REDACTED\]/);
 });
 
 test("creates a zip archive buffer", () => {

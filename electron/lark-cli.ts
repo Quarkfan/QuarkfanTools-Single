@@ -12,6 +12,9 @@ import { filterLarkEventStderr, isLarkEventSubscribeCommand, larkEventSubscribeA
 import { cacheDownloadedLarkFile, cacheDownloadedMessageResource, materializeCachedLarkFile, materializeCachedMessageResource, type LarkFileCacheRequest } from "./file-cache.js";
 import type { LarkCachedFileRequest } from "./lark-cached-file-protocol.js";
 import { effectiveBotProfile } from "./bot-identity.js";
+import { appendSheetRowsTransaction, type SheetAppendPlan, type SheetAppendTarget, type SheetAppendTransactionResult } from "./lark-sheet-append.js";
+import { findSheetRows, isSheetReadPartial } from "./lark-sheet-append.js";
+import { assertHotelCheckinVerified, buildHotelCheckinPlan, hotelCheckinBatchOperations, type HotelCheckinGuestInput, type HotelCheckinSheetConfig } from "./lark-hotel-checkin.js";
 
 const { app, shell } = electron;
 
@@ -632,6 +635,19 @@ export async function listLarkChatMessages(bot: BotConfig, chatId: string, start
   return messages.slice(0, limit);
 }
 
+export async function listRecentLarkChatMessages(bot: BotConfig, chatId: string, limit: number): Promise<LarkMessage[]> {
+  const args = [
+    "im", "+chat-messages-list", "--as", bot.receiveIdentity,
+    "--chat-id", chatId, "--order", "desc", "--page-size", String(Math.max(1, Math.min(50, limit))),
+    "--no-reactions", "--format", "json"
+  ];
+  const output = await runLarkCapture(bot, args);
+  return extractHistoryMessageRecords(JSON.parse(output) as unknown, chatId)
+    .map((record) => historyRecordToMessage(record, chatId))
+    .filter((message): message is LarkMessage => Boolean(message))
+    .slice(0, limit);
+}
+
 export async function fetchLarkChatList(bot: BotConfig): Promise<LarkChatListResult> {
   const chats: LarkChatListItem[] = [];
   let pageToken = "";
@@ -665,6 +681,135 @@ export async function fetchLarkChatList(bot: BotConfig): Promise<LarkChatListRes
       })
       .sort((a, b) => Date.parse(b.lastMessageAt ?? "") - Date.parse(a.lastMessageAt ?? "") || a.name.localeCompare(b.name))
   };
+}
+
+export async function upsertLarkBaseRecord(
+  bot: BotConfig,
+  request: { baseToken: string; tableId: string; fields: Record<string, unknown>; recordId?: string }
+): Promise<unknown> {
+  const baseToken = request.baseToken.trim();
+  const tableId = request.tableId.trim();
+  if (!baseToken || !tableId) throw new Error("多维表格写入缺少 baseToken 或 tableId");
+  if (!request.fields || typeof request.fields !== "object" || Array.isArray(request.fields)) {
+    throw new Error("多维表格写入 fields 必须是字段对象");
+  }
+  const args = [
+    "base",
+    "+record-upsert",
+    "--as",
+    "bot",
+    "--base-token",
+    baseToken,
+    "--table-id",
+    tableId,
+    "--json",
+    JSON.stringify(request.fields),
+    "--format",
+    "json"
+  ];
+  if (request.recordId?.trim()) args.push("--record-id", request.recordId.trim());
+  const output = await runLarkCapture(bot, args);
+  try {
+    return JSON.parse(output) as unknown;
+  } catch {
+    return { output };
+  }
+}
+
+export async function appendLarkSheetRows(
+  bot: BotConfig,
+  request: { spreadsheetToken: string; targets: SheetAppendTarget[] }
+): Promise<SheetAppendTransactionResult> {
+  const spreadsheetToken = request.spreadsheetToken.trim();
+  if (!spreadsheetToken) throw new Error("电子表格写入缺少 spreadsheetToken");
+  const commonArgs = (sheetId: string) => ["--as", "bot", "--spreadsheet-token", spreadsheetToken, "--sheet-id", sheetId];
+  const parseOutput = (output: string): unknown => {
+    try { return JSON.parse(output) as unknown; } catch { return { output }; }
+  };
+  return appendSheetRowsTransaction(request.targets, {
+    read: async (sheetId, range) => parseOutput(await runLarkCapture(bot, ["sheets", "+csv-get", ...commonArgs(sheetId), "--range", range, "--format", "json"])),
+    dryRun: async (plan) => {
+      await runSheetCsvPut(bot, commonArgs, plan, true);
+    },
+    write: async (plan) => parseOutput(await runSheetCsvPut(bot, commonArgs, plan, false)),
+    verify: async (plan) => parseOutput(await runLarkCapture(bot, ["sheets", "+csv-get", ...commonArgs(plan.sheetId), "--range", plan.range, "--format", "json"]))
+  });
+}
+
+export async function syncLarkHotelCheckin(
+  bot: BotConfig,
+  request: { spreadsheetToken: string; config: HotelCheckinSheetConfig; guests: HotelCheckinGuestInput[] }
+): Promise<unknown> {
+  const spreadsheetToken = request.spreadsheetToken.trim();
+  if (!spreadsheetToken) throw new Error("酒店签到缺少 spreadsheetToken");
+  const read = async (sheetId: string, range: string): Promise<unknown> => {
+    const output = await runLarkCapture(bot, [
+      "sheets", "+csv-get", "--as", "user", "--spreadsheet-token", spreadsheetToken,
+      "--sheet-id", sheetId, "--range", range, "--format", "json"
+    ]);
+    return JSON.parse(output) as unknown;
+  };
+  const [registrationResponse, roomResponse] = await Promise.all([
+    read(request.config.registration.sheetId, request.config.registration.range),
+    read(request.config.room.sheetId, request.config.room.range)
+  ]);
+  if (isSheetReadPartial(registrationResponse) || isSheetReadPartial(roomResponse)) {
+    throw new Error("签到表格读取被截断，未执行写入");
+  }
+  const plan = buildHotelCheckinPlan(
+    request.config,
+    request.guests,
+    findSheetRows(registrationResponse),
+    findSheetRows(roomResponse)
+  );
+  const operations = hotelCheckinBatchOperations(plan);
+  let response: unknown = { idempotent: true };
+  if (operations.length > 0) {
+    const baseArgs = [
+      "sheets", "+batch-update", "--as", "user", "--spreadsheet-token", spreadsheetToken,
+      "--operations", JSON.stringify(operations), "--format", "json"
+    ];
+    await runLarkCapture(bot, [...baseArgs, "--dry-run"]);
+    const output = await runLarkCapture(bot, [...baseArgs, "--yes"]);
+    try { response = JSON.parse(output) as unknown; } catch { response = { output }; }
+
+    const verified = new Map<string, string>();
+    await Promise.all(plan.operations.map(async (operation) => {
+      const verification = await read(operation.sheetId, `${operation.range}:${operation.range}`);
+      const row = findSheetRows(verification)[0];
+      const column = operation.range.match(/^[A-Z]+/)?.[0] ?? "";
+      verified.set(`${operation.sheetId}:${operation.range}`, String(row?.values[column] ?? ""));
+    }));
+    assertHotelCheckinVerified(plan, verified);
+  }
+  return {
+    status: "success",
+    idempotent: operations.length === 0,
+    guests: plan.guests,
+    writes: plan.operations.map((item) => ({ sheetId: item.sheetId, range: item.range, purpose: item.purpose })),
+    response
+  };
+}
+
+function runSheetCsvPut(
+  bot: BotConfig,
+  commonArgs: (sheetId: string) => string[],
+  plan: SheetAppendPlan,
+  dryRun: boolean
+): Promise<string> {
+  return runLarkCapture(bot, [
+    "sheets",
+    "+csv-put",
+    ...commonArgs(plan.sheetId),
+    "--start-cell",
+    plan.startCell,
+    "--csv",
+    plan.csv,
+    "--allow-overwrite=false",
+    ...(dryRun ? ["--dry-run"] : []),
+    "--format",
+    "json"
+  ]);
 }
 
 function extractChatListRecords(value: unknown): Record<string, unknown>[] {
@@ -746,9 +891,9 @@ function historyRecordToMessage(record: Record<string, unknown>, chatId: string)
   const messageId = firstString(record.message_id, record.messageId);
   if (!messageId) return null;
   const sender = record.sender && typeof record.sender === "object" ? record.sender as Record<string, unknown> : {};
-  const senderIdRecord = sender.sender_id && typeof sender.sender_id === "object" ? sender.sender_id as Record<string, unknown> : sender;
+  const senderIdRecord = historySenderIdRecord(sender);
   const messageType = firstString(record.message_type, record.messageType, record.msg_type, record.msgType) ?? "text";
-  const content = typeof record.content === "string" ? record.content : JSON.stringify(record.content ?? {});
+  const content = historyContentForEvent(record.content);
   return normalizeLarkEvent({
     header: {
       event_id: firstString(record.event_id, record.eventId) ?? `history:${messageId}`,
@@ -766,6 +911,35 @@ function historyRecordToMessage(record: Record<string, unknown>, chatId: string)
       }
     }
   });
+}
+
+function historyContentForEvent(value: unknown): string {
+  const content = typeof value === "string" ? value : JSON.stringify(value ?? {});
+  try {
+    const parsed = JSON.parse(content) as unknown;
+    if (parsed && typeof parsed === "object") return content;
+  } catch {
+    // lark-cli renders message bodies for humans instead of returning raw body JSON.
+  }
+  const imageKeys = [...content.matchAll(/!\[Image\]\((img_[^)\s]+)\)/g)].map((match) => match[1]);
+  if (imageKeys.length === 0) return content;
+  return JSON.stringify({
+    text: content,
+    images: [...new Set(imageKeys)].map((imageKey) => ({ image_key: imageKey }))
+  });
+}
+
+function historySenderIdRecord(sender: Record<string, unknown>): Record<string, unknown> {
+  if (sender.sender_id && typeof sender.sender_id === "object") {
+    return sender.sender_id as Record<string, unknown>;
+  }
+  const id = firstString(sender.id, sender.open_id, sender.openId, sender.user_id, sender.userId, sender.union_id, sender.unionId);
+  if (!id) return sender;
+  const idType = firstString(sender.id_type, sender.idType)?.toLowerCase();
+  if (idType === "user_id") return { user_id: id };
+  if (idType === "union_id") return { union_id: id };
+  if (idType === "app_id") return {};
+  return { open_id: id };
 }
 
 function firstScalar(...values: unknown[]): string | undefined {

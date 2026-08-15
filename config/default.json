@@ -1,6 +1,7 @@
 {
   "bots": [],
   "mcpServers": [],
+  "fastWorkflows": [],
   "ui": {
     "theme": "system"
   },

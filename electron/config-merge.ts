@@ -1,5 +1,6 @@
 import type { AppConfig, BotConfig, BrowserWorkflowGovernanceConfig, ModelProviderConfig, SkillReviewRule } from "./types.js";
 import { isValidCronExpression } from "./scheduled-task-core.js";
+import { normalizeFastWorkflows } from "./fast-workflows.js";
 
 export type LegacyConfig = Partial<AppConfig> & {
   lark?: Partial<Omit<BotConfig, "id" | "name" | "enabled" | "skillNames" | "pendingReaction" | "ownerOpenId">>;
@@ -60,6 +61,7 @@ export function mergeConfig(base: AppConfig, override: LegacyConfig): AppConfig 
     ...base,
     ...override,
     bots,
+    fastWorkflows: normalizeFastWorkflows(override.fastWorkflows ?? base.fastWorkflows, new Set(bots.map((bot) => bot.id))),
     mcpServers: normalizeMcpServers(override.mcpServers ?? base.mcpServers),
     ui: {
       ...base.ui,

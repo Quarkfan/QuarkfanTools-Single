@@ -21,6 +21,7 @@ interface ZipEntry {
 }
 
 const SENSITIVE_KEY_RE = /(secret|token|api[_-]?key|password|authorization|auth[_-]?token|access[_-]?token|refresh[_-]?token|private[_-]?key)/i;
+const SENSITIVE_INLINE_VALUE_RE = /((?:^|[?&\s,;])(?:access_key|access_token|refresh_token|auth_token|api_key|app_secret|authorization|password|ticket)=)[^&\s,;]+/gi;
 const crcTable = makeCrcTable();
 
 export async function exportDiagnosticsBundle(options: DiagnosticsBundleOptions, targetPath: string): Promise<void> {
@@ -44,7 +45,7 @@ export async function diagnosticsEntries({ snapshot, logs, appVersion }: Diagnos
       "QuarkfanTools diagnostics bundle.",
       "",
       "This package is intended for support troubleshooting.",
-      "It redacts known credentials and tokens from config snapshots.",
+      "It redacts known credentials and tokens from config snapshots and log URL parameters.",
       "Runtime logs may still contain user-provided message text, file names, chat ids, or error details.",
       "Please review before sharing if the customer environment has strict data handling requirements.",
       ""
@@ -70,7 +71,7 @@ export async function diagnosticsEntries({ snapshot, logs, appVersion }: Diagnos
     jsonEntry("config.redacted.json", config),
     jsonEntry("snapshot.redacted.json", redactDiagnosticsValue(snapshot)),
     jsonEntry("runtime-logs.memory.json", redactDiagnosticsValue(logs)),
-    textEntry("runtime-logs.persisted.jsonl", persistedLogs || "No persisted log file found or file is too large.\n"),
+    textEntry("runtime-logs.persisted.jsonl", persistedLogs ? redactDiagnosticsText(persistedLogs) : "No persisted log file found or file is too large.\n"),
     jsonEntry("storage-stats.redacted.json", redactDiagnosticsValue(stats)),
     jsonEntry("scheduled-runs.redacted.json", redactDiagnosticsValue(scheduledRuns)),
     jsonEntry("mcp-diagnostics.redacted.json", redactDiagnosticsValue(mcpDiagnostics)),
@@ -81,6 +82,7 @@ export async function diagnosticsEntries({ snapshot, logs, appVersion }: Diagnos
 
 export function redactDiagnosticsValue(value: unknown): unknown {
   if (Array.isArray(value)) return value.map((item) => redactDiagnosticsValue(item));
+  if (typeof value === "string") return redactDiagnosticsText(value);
   if (!value || typeof value !== "object") return value;
   const result: Record<string, unknown> = {};
   for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
@@ -91,6 +93,10 @@ export function redactDiagnosticsValue(value: unknown): unknown {
     }
   }
   return result;
+}
+
+export function redactDiagnosticsText(value: string): string {
+  return value.replace(SENSITIVE_INLINE_VALUE_RE, "$1[REDACTED]");
 }
 
 export function createZipBuffer(entries: ZipEntry[]): Buffer {

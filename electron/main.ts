@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, powerMonitor, powerSaveBlocker, shell } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, powerMonitor, powerSaveBlocker, shell, type OpenDialogOptions } from "electron";
 import path from "node:path";
 import { QuarkfanToolsRuntime } from "./runtime.js";
 import { saveConfig } from "./config.js";
@@ -10,7 +10,7 @@ import { platformConnectorDiagnostics } from "./platform-diagnostics.js";
 import { capabilityAuditReport } from "./capability-audit.js";
 import { analyzeSkillImport, importSkillFolderWithStrategy, removeLocalSkill, skillPreview } from "./skills.js";
 import { applySkillReviewFix, reviewSkillWithRules } from "./skill-review.js";
-import { copyCustomAppTemplate, customAppPreview, importCustomAppFolder, removeCustomAppFolder, saveCustomAppManifest, upgradeCustomAppFolder } from "./apps.js";
+import { applyCustomAppUpgrade, copyCustomAppTemplate, customAppPreview, importCustomAppFolder, removeCustomAppFolder, saveCustomAppManifest, upgradeCustomAppFolder } from "./apps.js";
 import { copySuiteTemplate, importSuiteFolder, removeSuiteFolder, saveSuiteManifest, suitePreview, upgradeSuiteFolder } from "./suites.js";
 import { syncSkillMarket } from "./skill-market.js";
 import { scheduledTaskRunHistory } from "./scheduled-tasks.js";
@@ -20,7 +20,9 @@ import { resourceDirectory, type ResourceLocationKind } from "./resource-locatio
 import { enforceRemoteAuthPolicy, nextRemoteAuthCheckDelayMs } from "./auth-gate.js";
 import { exportDiagnosticsBundle } from "./diagnostics-export.js";
 import { exportFullConfigBundle, FULL_CONFIG_EXPORT_WARNINGS, importFullConfigBundle } from "./config-transfer.js";
-import type { AppConfig } from "./types.js";
+import { applyBuilderConfigDraft, builderState, createBrowserSkillDraft, publishBuilderSkillDraft, readBuilderDraft, runAuthExplorationLoop, sendBuilderChatMessage } from "./builder.js";
+import { applySystemAssistantDraft, deleteSystemAssistantChat, readSystemAssistantDraft, sendSystemAssistantMessage, systemAssistantState } from "./assistant.js";
+import type { AppConfig, LocalBotChatAttachmentInput } from "./types.js";
 
 const runtime = new QuarkfanToolsRuntime();
 let mainWindow: BrowserWindow | null = null;
@@ -72,8 +74,8 @@ function updateEventStreamPowerBlocker(): void {
 
 function createWindow(): void {
   mainWindow = new BrowserWindow({
-    width: 1240,
-    height: 820,
+    width: 1480,
+    height: 960,
     minWidth: 980,
     minHeight: 680,
     backgroundColor: "#0c100f",
@@ -242,6 +244,41 @@ ipcMain.handle("mcp:diagnostics", (_event, probeProtocol?: boolean) => mcpServer
 ipcMain.handle("platform:diagnostics", () => platformConnectorDiagnostics(runtime.snapshot().config));
 ipcMain.handle("capability:audit", () => capabilityAuditReport(runtime.snapshot().config));
 ipcMain.handle("app:info", () => appInfo(app.getVersion()));
+ipcMain.handle("assistant:state", () => systemAssistantState());
+ipcMain.handle("assistant:send-message", (_event, chatId: string | undefined, text: string) => sendSystemAssistantMessage(runtime.snapshot().config, { chatId, text, useKernel: true }));
+ipcMain.handle("assistant:draft", (_event, id: string) => readSystemAssistantDraft(String(id ?? "")));
+ipcMain.handle("assistant:delete-chat", (_event, id: string) => deleteSystemAssistantChat(String(id ?? "")));
+ipcMain.handle("assistant:apply-config-draft", async (_event, id: string) => {
+  await runtime.stop();
+  const nextConfig = await applySystemAssistantDraft(runtime.snapshot().config, String(id ?? ""));
+  await saveConfig(nextConfig);
+  await runtime.initialize();
+  await runtime.logger.write("success", "系统问答助手配置草稿已应用", String(id ?? ""));
+  return runtime.snapshot();
+});
+ipcMain.handle("builder:state", () => builderState());
+ipcMain.handle("builder:send-message", (_event, chatId: string | undefined, text: string, options?: { targetSkillName?: string; mode?: "create-skill" | "create-browser" | "revise-skill" | "revise-browser" | "config" }) => sendBuilderChatMessage(runtime.snapshot().config, { chatId, text, targetSkillName: options?.targetSkillName, mode: options?.mode, useKernel: true }));
+ipcMain.handle("builder:create-browser-skill-draft", (_event, input) => createBrowserSkillDraft(input));
+ipcMain.handle("builder:draft", (_event, id: string) => readBuilderDraft(String(id ?? "")));
+ipcMain.handle("builder:publish-skill-draft", async (_event, id: string) => {
+  const draft = await publishBuilderSkillDraft(String(id ?? ""));
+  await runtime.initialize(false);
+  await runtime.logger.write("success", "能力工厂已发布 Skill 草稿", `${draft.title} / ${(draft as { publishedSkillPath?: string }).publishedSkillPath ?? draft.path}`);
+  return { snapshot: runtime.snapshot(), draft };
+});
+ipcMain.handle("builder:apply-config-draft", async (_event, id: string) => {
+  await runtime.stop();
+  const nextConfig = await applyBuilderConfigDraft(runtime.snapshot().config, String(id ?? ""));
+  await saveConfig(nextConfig);
+  await runtime.initialize();
+  await runtime.logger.write("success", "能力工厂配置草稿已应用", String(id ?? ""));
+  return runtime.snapshot();
+});
+ipcMain.handle("builder:run-auth-exploration", async (_event, input) => {
+  const report = await runAuthExplorationLoop(runtime.snapshot().config, input);
+  await runtime.logger.write("success", "认证探索 Loop 已完成", `${report.startUrl} / ${report.assessment.reason}`);
+  return report;
+});
 ipcMain.handle("storage:stats", () => storageStats(runtime.snapshot().config));
 ipcMain.handle("storage:session-detail", (_event, id: string) => storageSessionDetail(id));
 ipcMain.handle("storage:chat-session-details", (_event, botId: string, chatId: string) => storageSessionDetailsByChat(botId, chatId));
@@ -338,6 +375,24 @@ ipcMain.handle("runtime:stop-bot", async (_event, botId: string) => {
   return runtime.snapshot();
 });
 ipcMain.handle("runtime:backfill-bot", async (_event, botId: string) => runtime.backfillBotMessages(botId));
+ipcMain.handle("runtime:select-local-bot-chat-attachments", async () => {
+  const options: OpenDialogOptions = {
+    title: "选择本地直聊附件",
+    properties: ["openFile", "multiSelections"],
+    filters: [
+      { name: "常用附件", extensions: ["png", "jpg", "jpeg", "webp", "gif", "heic", "pdf", "doc", "docx", "ppt", "pptx", "xls", "xlsx", "csv", "txt", "md", "json"] },
+      { name: "全部文件", extensions: ["*"] }
+    ]
+  };
+  const result = mainWindow ? await dialog.showOpenDialog(mainWindow, options) : await dialog.showOpenDialog(options);
+  if (result.canceled) return [];
+  return result.filePaths.map((filePath): LocalBotChatAttachmentInput => ({
+    path: filePath,
+    name: path.basename(filePath),
+    type: /\.(png|jpe?g|webp|gif|bmp|heic|heif)$/i.test(filePath) ? "image" : "file"
+  }));
+});
+ipcMain.handle("runtime:send-local-bot-message", async (_event, botId: string, text: string, attachments?: LocalBotChatAttachmentInput[]) => runtime.sendLocalBotMessage(String(botId ?? ""), String(text ?? ""), Array.isArray(attachments) ? attachments : []));
 ipcMain.handle("config:save", async (_event, config: AppConfig) => {
   await runtime.stop();
   await saveConfig(config);
@@ -416,6 +471,12 @@ ipcMain.handle("apps:upgrade", async () => {
   const upgraded = await upgradeCustomAppFolder(result.filePaths[0]);
   await runtime.initialize(false);
   await runtime.logger.write("success", "自定义应用已升级", upgraded);
+  return runtime.snapshot();
+});
+ipcMain.handle("apps:apply-upgrade", async (_event, id: string, upgradeId: string) => {
+  const upgraded = await applyCustomAppUpgrade(String(id ?? ""), String(upgradeId ?? ""));
+  await runtime.initialize(false);
+  await runtime.logger.write("success", "自定义应用内置升级成功", `${id} / ${upgradeId} / ${upgraded}`);
   return runtime.snapshot();
 });
 ipcMain.handle("apps:remove", async (_event, id: string) => {

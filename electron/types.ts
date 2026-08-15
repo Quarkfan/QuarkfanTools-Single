@@ -104,6 +104,30 @@ export interface BotCommandBinding {
   promptTemplate?: string;
 }
 
+export interface FastWorkflow {
+  id: string;
+  name: string;
+  enabled: boolean;
+  /** Empty means the workflow is not routable until a Bot is explicitly selected. */
+  botIds: string[];
+  priority: number;
+  triggers: {
+    commands?: string[];
+    keywords?: string[];
+  };
+  scope?: {
+    chatTypes?: Array<"group" | "p2p">;
+    chatIds?: string[];
+    requireMention?: boolean;
+  };
+  action: {
+    type: "reply" | "command";
+    replyTemplate?: string;
+    commandName?: string;
+  };
+  description?: string;
+}
+
 export interface ScheduledTask {
   id: string;
   botId: string;
@@ -295,6 +319,7 @@ export interface McpServerProbeSummary {
 
 export interface AppConfig {
   bots: BotConfig[];
+  fastWorkflows?: FastWorkflow[];
   mcpServers: McpServerConfig[];
   ui: {
     theme: "system" | "light" | "dark";
@@ -462,12 +487,223 @@ export interface BrowserAgentTaskResult {
   error?: string;
 }
 
+export type BuilderDraftKind = "skill" | "browser-skill" | "config";
+export type BuilderDraftStatus = "draft" | "validated" | "published" | "applied" | "failed";
+export type BuilderChatMessageRole = "user" | "assistant" | "system";
+
+export interface BuilderChatMessage {
+  id: string;
+  role: BuilderChatMessageRole;
+  text: string;
+  createdAt: string;
+  draftIds?: string[];
+  actionIds?: string[];
+}
+
+export interface BrowserSkillBuilderInput {
+  name: string;
+  id?: string;
+  description?: string;
+  startUrl: string;
+  systemType?: string;
+  authFlow: BrowserAgentAuthenticationFlow;
+  authType?: string;
+  sessionKey?: string;
+  goals?: string[];
+  triggers?: string[];
+  excludeTriggers?: string[];
+  sensitiveActions?: string[];
+  sendSummaryVideo?: boolean;
+  allowManagedBrowser?: boolean;
+  allowUserChrome?: boolean;
+}
+
+export interface BrowserModeAssessment {
+  headlessSupported: boolean | null;
+  recommendedMode: BrowserAgentMode;
+  fallbackMode?: BrowserAgentMode;
+  requiresVisibleBrowser: boolean;
+  reason: string;
+  evidence: string[];
+}
+
+export interface AuthExplorationAttempt {
+  id: string;
+  browserMode: BrowserAgentMode;
+  status: "planned" | "running" | "success" | "failed" | "unavailable";
+  startedAt?: string;
+  finishedAt?: string;
+  summary: string;
+  classification?: "headlessBlocked" | "captchaFailed" | "manualRequired" | "credentialRejected" | "navigationLoop" | "sessionNotPersisted" | "authenticated" | "unknown";
+  currentUrl?: string;
+  currentTitle?: string;
+  screenshotPaths?: string[];
+  result?: BrowserAgentTaskResult;
+}
+
+export interface AuthExplorationReport {
+  id: string;
+  draftId: string;
+  createdAt: string;
+  updatedAt: string;
+  startUrl: string;
+  authFlow: BrowserAgentAuthenticationFlow;
+  allowManagedBrowser: boolean;
+  allowUserChrome: boolean;
+  credentialsMode: "provided" | "manual" | "none";
+  attempts: AuthExplorationAttempt[];
+  assessment: BrowserModeAssessment;
+  referencePath?: string;
+}
+
+export interface BuilderDraftSummary {
+  id: string;
+  kind: BuilderDraftKind;
+  title: string;
+  status: BuilderDraftStatus;
+  createdAt: string;
+  updatedAt: string;
+  path: string;
+  summary: string;
+}
+
+export interface BuilderSkillFile {
+  path: string;
+  content: string;
+}
+
+export interface BrowserSkillDraft extends BuilderDraftSummary {
+  kind: "browser-skill";
+  skillId: string;
+  skillName: string;
+  input: BrowserSkillBuilderInput;
+  files: BuilderSkillFile[];
+  workflow: Record<string, unknown>;
+  validation: {
+    status: "ok" | "warn" | "error";
+    issues: string[];
+  };
+  authExploration?: AuthExplorationReport;
+  publishedSkillPath?: string;
+}
+
+export interface BuilderConfigChange {
+  type: "add-oauth-scope" | "authorize-skill" | "authorize-capability" | "add-command" | "add-scheduled-task";
+  botId: string;
+  summary: string;
+  payload: Record<string, unknown>;
+  risk: "low" | "medium" | "high";
+}
+
+export interface BuilderConfigDraft extends BuilderDraftSummary {
+  kind: "config";
+  changes: BuilderConfigChange[];
+  beforeSummary: string;
+  afterSummary: string;
+}
+
+export interface BuilderGenericSkillDraft extends BuilderDraftSummary {
+  kind: "skill";
+  skillId: string;
+  skillName: string;
+  files: BuilderSkillFile[];
+  validation: {
+    status: "ok" | "warn" | "error";
+    issues: string[];
+  };
+  publishedSkillPath?: string;
+}
+
+export type BuilderDraft = BrowserSkillDraft | BuilderConfigDraft | BuilderGenericSkillDraft;
+
+export interface BuilderState {
+  chats: Array<{
+    id: string;
+    title: string;
+    createdAt: string;
+    updatedAt: string;
+    messages: BuilderChatMessage[];
+  }>;
+  drafts: BuilderDraftSummary[];
+}
+
+export interface BuilderChatResponse {
+  chatId: string;
+  message: BuilderChatMessage;
+  drafts: BuilderDraft[];
+}
+
+export type SystemAssistantMessageRole = "user" | "assistant" | "system";
+export type SystemAssistantDraftStatus = "draft" | "applied" | "failed";
+
+export interface SystemAssistantMessage {
+  id: string;
+  role: SystemAssistantMessageRole;
+  text: string;
+  createdAt: string;
+  draftIds?: string[];
+  navigationActions?: SystemAssistantNavigationAction[];
+}
+
+export interface SystemAssistantNavigationAction {
+  id: string;
+  label: string;
+  target:
+    | { view: "console"; section?: "bots" | "botLogs" | "botChats"; botId?: string }
+    | { view: "config"; section?: "model" | "system" | "customApps" | "market" | "mcp" | "bots"; botId?: string }
+    | { view: "capabilities"; section?: "overview" | "diagnostics" | "mcp" | "suites" | "apps" | "audit" }
+    | { view: "scheduled"; section?: "tasks" | "runs" }
+    | { view: "skills" | "storage" | "builder" };
+}
+
+export interface SystemAssistantConfigChange {
+  type: "add-oauth-scope" | "add-command" | "add-scheduled-task";
+  botId: string;
+  summary: string;
+  payload: Record<string, unknown>;
+}
+
+export interface SystemAssistantDraft {
+  id: string;
+  kind: "config";
+  title: string;
+  status: SystemAssistantDraftStatus;
+  createdAt: string;
+  updatedAt: string;
+  changes: SystemAssistantConfigChange[];
+  riskNotes: string[];
+}
+
+export interface SystemAssistantState {
+  chats: Array<{
+    id: string;
+    title: string;
+    createdAt: string;
+    updatedAt: string;
+    messages: SystemAssistantMessage[];
+  }>;
+  drafts: Array<{
+    id: string;
+    title: string;
+    status: SystemAssistantDraftStatus;
+    updatedAt: string;
+    changeCount: number;
+  }>;
+}
+
+export interface SystemAssistantChatResponse {
+  chatId: string;
+  message: SystemAssistantMessage;
+  drafts: SystemAssistantDraft[];
+}
+
 export interface SkillSummary {
   name: string;
   description: string;
   path: string;
   knowledgePath: string | null;
   source: "local" | "market" | "builtin";
+  hasBrowserWorkflow?: boolean;
 }
 
 export interface CustomAppSummary {
@@ -492,6 +728,7 @@ export interface CustomAppSummary {
     network: boolean;
     filesystem: string[];
     requiresOwnerApproval: boolean;
+    commandApproval?: "policy" | "direct";
     desktopAutomation?: {
       screenCapture: boolean;
       accessibility: boolean;
@@ -500,11 +737,31 @@ export interface CustomAppSummary {
       autoSend: boolean;
     };
   };
+  contextPolicy?: {
+    recentImages?: {
+      enabled: boolean;
+      maxMessages: number;
+      sameSender: boolean;
+      beforeTrigger: boolean;
+    };
+  };
   lifecycle?: {
     installedAt?: string;
     updatedAt?: string;
     status: "installed" | "upgraded" | "legacy";
+    templateOrigin?: {
+      id: string;
+      version: string;
+    };
   };
+  availableUpgrades?: Array<{
+    id: string;
+    kind: "compatibility" | "builtin-template";
+    title: string;
+    description: string;
+    fromVersion?: string;
+    toVersion?: string;
+  }>;
   diagnostics?: CustomAppDiagnostic[];
 }
 
@@ -739,6 +996,19 @@ export interface LarkChatListItem {
 export interface LarkChatListResult {
   chats: LarkChatListItem[];
   fetchedAt: string;
+}
+
+export interface LocalBotChatResult {
+  botId: string;
+  conversationKey: string;
+  messageId: string;
+  replies: string[];
+}
+
+export interface LocalBotChatAttachmentInput {
+  path: string;
+  name?: string;
+  type?: "image" | "file";
 }
 
 export interface SkillPreview {

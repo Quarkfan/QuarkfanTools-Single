@@ -5,8 +5,13 @@ type CapabilityPolicyMap = Map<string, NonNullable<BotConfig["capabilityRefs"]>[
 export function capabilityOwnerApprovalReason(
   capability: { kind: "skill" | "mcp" | "app" | "suite" | "workflow"; id: string },
   policies: CapabilityPolicyMap,
-  customApps: CustomAppSummary[]
+  customApps: CustomAppSummary[],
+  trigger: "command" | "scheduled" = "command"
 ): string {
+  if (trigger === "command" && capability.kind === "app") {
+    const app = customApps.find((item) => item.id === capability.id);
+    if (app?.permissions.commandApproval === "direct" && !app.permissions.requiresOwnerApproval) return "";
+  }
   const policy = policies.get(`${capability.kind}:${capability.id}`);
   if (policy?.requireOwnerApproval) return "Bot capability policy 要求审批";
   if (capability.kind === "app") {

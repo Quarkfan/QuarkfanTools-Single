@@ -21,6 +21,8 @@
 - MCP 服务只能来自本地配置，不允许通过聊天即时创建并执行；未授权 MCP 不进入当前 Bot 的 Agent 上下文。HTTP / SSE MCP 目前只允许保存 URL 和展示诊断，不会注入 Agent、命令或定时任务。
 - 内置默认 Playwright MCP 会随每次 Agent 会话注入，提供网页访问、点击、表单、网络请求查看和截图工具。它使用隔离 headless 浏览器会话，不复用用户日常浏览器 profile 或登录态；产物写入当前会话 workspace 的 `.playwright/`，受会话清理边界管理。
 - Browser Agent Runtime 使用内置 `browser-tools` Skill 和 `BROWSER_AGENT_TASK` 协议接入 browser-use。Skill 不能直接启动浏览器、Chrome、Playwright 或 Python runtime；主进程会先检查 Bot 授权、Owner 审批、Provider 兼容模式和 browser-use runtime 可用性。默认 `isolated` 模式使用 QuarkfanTools 受控 browser-use profile，并按 Bot / Skill / chat_id / sender_id 持久化到 `.browser-agent-sessions/`，用于多轮复用登录态；该目录仍属于运行态数据，不应暴露给 Skill 任意读取或导出。`managed-browser` 也使用该独立 profile，但通过用户本机 Google Chrome 拉起可见窗口，不能读取用户日常 Chrome 数据；它只有在用户明确要求拉起可见浏览器、内置浏览器或托管浏览器时才允许使用，用户未明确要求时 Runtime 必须强制降级 `isolated`。`user-chrome` 仅在用户明确要求复用本机浏览器状态时使用。扫码、OAuth、SSO 或企业微信登录必须通过 `authentication.flow:"external-wait"` 标识，会保活受控浏览器会话，以便用户扫码后下一轮继续使用同一 profile；账号密码、短信码、当前页面验证码登录应分别使用 `credential-login`、`otp-assisted` 或 `captcha-assisted`，不得仅因 `/login` 或页面标题“登录”触发扫码续跑。使用可见 Chrome 前必须提醒用户执行期间不要操作电脑；提交、付款、删除、发布、发送消息、权限或密钥变更等敏感动作必须停在最终按钮前，先回传操作过程视频，再通过 Owner 交互卡片确认，不能因为已有登录态或任务启动审批已通过而跳过最终动作二次确认。Owner 通过后 Runtime 构造 `approvalContinuation` 并交回 browser-use Agent 复用同一 session 继续完成原始目标；Runtime 不写具体客户系统字段校验或点击逻辑。任务产物写入当前会话 `.browser-agent/` 目录，返回给飞书用户时应附带操作过程视频和文字摘要，不暴露本机绝对路径。安装包不再内嵌 Chrome for Testing，Chrome 是客户机器唯一外部前置；Python、browser-use 和 ffmpeg runtime 仍必须随包提供。
+- 能力工厂 Beta 只能生成受管草稿，不能绕过 Skill 授权、Bot 能力授权、Owner 审批或 Browser Agent 模式治理。对话、草稿和认证探索证据写入 `workspace/builder/`；发布 Skill 草稿只写入受管 `workspace/skills/<skill-id>/`，不会自动加入任何 Bot 的 `skillNames`。修改已有能力时支持外部导入、本地生成、Git 市场和内置来源，但必须按层级拆开：修改 Skill 指令层只读取和调整 `SKILL.md`、`knowledge/`、`references/` 与受控 `scripts/`，不得改 `browser-workflow.json`；修改 Browser Workflow Kit 契约层只调整 `browser-workflow.json` 和契约修订记录，不改 `SKILL.md` 指令正文。所有路径都必须来自已发现 Skill 的文本型受控文件，不读取任意本地路径；内置或市场 Skill 不可被直接改写，发布后只能生成本地覆盖版本。外部导入 Skill 的修改也只作用于受管本地副本，不回写用户原始导入目录。配置草稿应用前必须由用户确认，应用时由主进程按白名单变更类型修改 `AppConfig`，当前只允许新增 OAuth scope、授权 Skill、添加命令和添加定时任务草稿。Builder 内核只能解释草稿、追问缺失信息和提示风险，不能自行发布、写配置、运行浏览器或保存凭据。认证探索 Loop 真实执行仍走 Browser Agent Runtime；只规划时不启动浏览器，不应把未验证的站点标记为无头失败或可见 Chrome 必需。草稿和探索记录不得保存真实密码、OTP、短信码、验证码或长期 token；这些信息只能作为当次浏览器任务输入和运行态证据处理。
+- 系统问答助手 Beta 和能力工厂隔离，状态写入 `workspace/assistant/`。它可以读取当前配置生成只读回答和排障建议，也可以返回受控导航动作；导航目标必须是白名单内应用页面、分区或指定 Bot 编辑弹窗，不能执行任意脚本、打开任意本地路径或绕过页面权限。助手内核只能分析和回答，不直接写配置、执行命令、运行浏览器或打开任意路径。配置修改必须先生成独立配置草稿，用户确认后才由主进程按白名单变更写入真实配置。问答助手不得保存密码、验证码、短信码、OTP、token 或客户后台长期凭据。
 - 魔表等用户名密码登录型 Browser Skill 必须把凭据视为当次会话敏感输入：Skill 和文档不得内置真实用户名、密码或测试凭据；用户未在当前需求中提供时必须先索取；Runtime 不应把密码写入知识库、Skill 文件或普通结果。验证码识别只能使用当前页面可见截图或已经加载的 DOM 图片，不得单独访问验证码图片地址、复制验证码 URL、新开标签页或主动刷新页面取码，避免验证码刷新和误登录。多模态识别明显不可靠、连续识别不正确或无法确认验证码时，可以把当前验证码近景截图发给原始用户请求人工输入；该人工验证码只用于当前页面提交，不应持久化到 Skill、知识库、文档或普通日志。验证码连续失败必须有限停止并截图说明，不得无限撞码。
 - 删除本地导入 Skill 时同步撤销所有机器人对该名称的授权，避免同名市场或内置 Skill 自动继承权限。
 - Skill 导入冲突解决只在主进程分析受管本地 Skill 目录后执行；“自己编辑”仅打开用户选择的源目录 `SKILL.md` 和已发现的既有本地 `SKILL.md`，不接受渲染层传入任意文件路径。
@@ -36,6 +38,7 @@
 - 企业微信 Provider 因官方能力限制暂时封闭。历史 Bot ID / Secret、轮询 Chat ID、事件桥命令等配置会保留，但当前版本不会启动监听、轮询、聊天列表获取、CLI 缓存初始化或企业微信投递路由。
 - 结果投递路由会把最终回复复制到另一个平台 chat，属于显式跨平台数据流；当前企业微信投递目标被封闭，避免错误配置把结果发送到不可控或不稳定的企业微信会话。
 - 自定义应用的受控投递请求只能引用当前 Bot 已启用的 `deliveryRoutes[].id`。自定义应用输入上下文只包含路由摘要，不包含 `chat_id`、App Secret、OAuth 状态或任意发送接口；Runtime 必须在主进程内二次校验 routeId、provider 和文本内容后再发送。
+- 酒店签到上下文回溯只能读取同一 Chat 中触发者本人、触发前最多 20 条消息的图片，不得用其他发送者图片补齐。资源只能按内容哈希复制到当前 Bot 当前会话的应用 workspace，并仅以相对路径、来源消息 ID 和 SHA-256 传给应用脚本；逐图识别缓存、全批次归并缓存、成功消费哈希和写入回执必须使用当前用户私有权限。只有严格写表事务成功后才允许把参与图片写入消费账本，失败不得消费。脚本不能直接执行 `lark-cli`；宿主只接受预配置报名/分房 Sheet 的 `hotel-checkin-sync` 声明，身份证与床位匹配、姓名兜底条件、房号冲突及所有目标单元格必须在零写入阶段确定，再以用户身份执行单次严格批处理事务和逐格回读。表格侧允许确定性清理空白、分隔横线、零宽字符和全角证件字符，但不得把近似号码、科学计数法或丢失精度的值当作匹配；失败诊断最多显示脱敏尾号和读取统计。完整身份证号不得进入用户回复、普通日志、Skill、知识库或配置导出。
 - Agent workspace 中的 `qft-cli` wrapper 只按 `.quarkfan/cli-channels.json` 中的授权 channel 路由，并拒绝登录、初始化和 keychain 降级等凭据命令。企业微信相关初始化和轮询能力当前不允许由聊天消息、Agent 或 UI 动态触发；后续若重新开放，仍必须由管理员在应用配置页显式启用并保持 Bot 隔离。
 - Runtime 会检测 Claude Bash tool use 中裸调 `lark-cli drive +download`、`drive +export` 或经 `./qft-cli lark drive +download/+export` 绕行的行为并中止，避免绕过受控 helper、Bot 缓存索引和下载前命中治理。
 - macOS Claude sandbox 允许访问系统 trustd，使内置 Go CLI 能校验受控网络代理的 TLS 证书；仍禁止 Agent 执行 unsandboxed 命令。
@@ -71,11 +74,14 @@ Skill 规则校验是辅助审查能力，不是安全边界。启用规则不�
 
 飞书对话列表诊断是运行台 UI 能力，不进入 Agent、命令或定时任务执行面。默认不授权给任何 Bot；授权后会用该 Bot 的 bot 身份调用 `lark-cli im +chat-list`，可能暴露该 Bot 所在群聊、私聊名称、`chat_id` 和最近消息时间。对话详情只关联本机已有会话记录，不额外拉取远端消息正文，但本机会话 transcript 可能包含用户问题、Agent 过程和回复内容，应按本机日志同等敏感程度处理。
 
+Bot 本地直聊不经过飞书或其他 IM 通道，但会复用真实 Bot Runtime、模型 Provider、Skill、命令和能力授权，并把 transcript 写入该 Bot 的 `sessions.json`，会话键为 `local:direct`。用户在本地直聊中选择的图片和附件会先复制到当前 Bot 的受管消息附件目录，再进入现有资源预处理、文件缓存、Agent 上下文和排障数据链路；因此这些文件内容与普通飞书附件同等敏感，可能被发送到用户配置的模型 Provider。UI 和 Agent 回复不应暴露原始本地文件路径；本地直聊触发 Browser Agent 时，不应把扫码截图、续跑卡片或过程视频误投递到飞书通道。
+
 ### 自定义应用供应链
 
 自定义应用包含代码入口，风险高于纯 Skill 说明。当前版本已允许通过 Bot 命令映射执行自定义应用，因此必须继续保证：
 
 - 只有已授权给当前 Bot、且 manifest 声明 `commandCallable=true` 的应用才能被 `/xxx` 调用。
+- 高速工作流只能路由到模板回复或当前 Bot 已启用命令，且必须显式绑定 Bot；同优先级冲突必须阻断。模板变量只允许 Bot 名称、工作流名称、原始消息、命令参数和附件数量，不提供路径、Token、凭据或任意表达式。身份证、证件照、验证码、Cookie、密码和 Token 不得仅因高速关键词命中而自动下发至外部模型。
 - 当前只有 `node` 和受控 `executable` 自定义应用入口可执行；`webview`、`mcp-adapter` 和 `workflow` 入口只作为建设中能力展示，即使旧配置引用也必须给出明确不可执行错误。
 - 自定义应用运行目录限定在当前 Bot 当前会话的 app workspace，下游不应默认获得其他 Bot 状态、其他会话 workspace 或全局缓存访问权。
 - 自定义应用输出的 `deliveries` 只能作为投递请求，不是发送权限。不得把协议扩展为脚本可直接传入任意 `chat_id`、临时 webhook、平台 Token 或凭据环境变量。
@@ -130,7 +136,7 @@ MCP 服务等价于本机工具能力扩展。当前版本只有显式配置的 
 
 当前 Owner 授权代表人工给出处理结论，不会自动扩大 Agent sandbox、Skill 权限或执行任意待授权命令。Owner 必须具有飞书应用使用权限；错误配置或权限不足会导致卡片发送失败并向原提问人明确报错。
 
-当能力引用或自定义应用声明需要 Owner 审批时，命令调用会先创建审批请求，不启动目标能力；定时任务会失败并记录原因。Owner 的“通过”不会自动重放原命令或扩大授权，避免审批链路变成隐式远程执行入口。
+当能力引用或自定义应用声明需要 Owner 审批时，命令调用会先创建审批请求，不启动目标能力；定时任务会失败并记录原因。Owner 的“通过”不会自动重放原命令或扩大授权，避免审批链路变成隐式远程执行入口。受控应用的 `permissions.commandApproval="direct"` 只取消命令入口的逐次确认，不能绕过 Bot 授权、命令禁用或应用内部预检；酒店签到仍须在管理员显式开启写入、图片资料完整、两表唯一匹配和用户态 OAuth 校验通过后才写表。
 
 能力使用审计记录命令、定时任务和审批阻断的触发面、Bot、能力 ID、状态、耗时和错误摘要。审计文件按 Bot 隔离保存，只通过只读 IPC 汇总展示；任何审计记录都不能反向授予能力或改变 policy。
 

@@ -5,7 +5,7 @@ import test from "node:test";
 import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { normalizeLarkEvent } from "../lark-event.js";
 import { filterLarkEventStderr, isLarkEventSubscribeCommand, larkEventSubscribeArgs, larkUserLoginArgs } from "../lark-commands.js";
-import { getLarkBotIdentityFromOpenApi, larkRuntimeEnvironment, materializeLarkCachedFile, normalizeLarkConfigProfilesContent, parseLarkBotIdentity, parseLarkUserOAuthStatus, removeMessageReaction, replyCardToMessage, replyImageToMessage, replyToMessage, replyVideoToMessage, resolveLarkCommand, sendTextToChat, sendTextToUser } from "../lark-cli.js";
+import { getLarkBotIdentityFromOpenApi, larkRuntimeEnvironment, listRecentLarkChatMessages, materializeLarkCachedFile, normalizeLarkConfigProfilesContent, parseLarkBotIdentity, parseLarkUserOAuthStatus, removeMessageReaction, replyCardToMessage, replyImageToMessage, replyToMessage, replyVideoToMessage, resolveLarkCommand, sendTextToChat, sendTextToUser, syncLarkHotelCheckin } from "../lark-cli.js";
 import { selectLarkMessageTarget } from "../lark-message-router.js";
 import { messageTargetsBot } from "../message-target.js";
 import type { BotConfig, LarkBotIdentity } from "../types.js";
@@ -344,6 +344,79 @@ test("uses typed shortcut flags for sending text and deleting reactions", async 
     assert.deepEqual(deleteCall.slice(deleteCall.indexOf("--message-id"), deleteCall.indexOf("--message-id") + 2), ["--message-id", "om_message"]);
     assert.deepEqual(deleteCall.slice(deleteCall.indexOf("--reaction-id"), deleteCall.indexOf("--reaction-id") + 2), ["--reaction-id", "reaction_1"]);
     assert.ok(!deleteCall.includes("--params"));
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("loads the newest bounded chat context without a broad start-time scan", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "qft-lark-recent-context-"));
+  const binary = path.join(dir, "lark-cli");
+  const logPath = path.join(dir, "calls.jsonl");
+  await writeFile(binary, [
+    "#!/usr/bin/env node",
+    "const fs = require('fs');",
+    `fs.appendFileSync(${JSON.stringify(logPath)}, JSON.stringify(process.argv.slice(2)) + "\\n");`,
+    "if (process.argv.includes('+chat-messages-list')) process.stdout.write(JSON.stringify({ data: { messages: [{ message_id: 'om_photo', chat_id: 'oc_event', msg_type: 'image', content: '![Image](img_1)', sender: { id: 'ou_sender', id_type: 'open_id', sender_type: 'user' }, create_time: '2026-08-09T10:19:00+08:00' }], total: 1, has_more: false, page_token: '' } }));",
+    "else process.stdout.write(JSON.stringify({ ok: true }));",
+    ""
+  ].join("\n"));
+  await chmod(binary, 0o755);
+  try {
+    const messages = await listRecentLarkChatMessages({ ...bot, id: "recent-context", cliPath: binary }, "oc_event", 20);
+    assert.equal(messages[0]?.messageId, "om_photo");
+    assert.equal(messages[0]?.senderId, "ou_sender");
+    assert.equal(messages[0]?.resources[0]?.key, "img_1");
+    const calls = (await readFile(logPath, "utf8")).trim().split("\n").map((line) => JSON.parse(line) as string[]);
+    const listCall = calls.find((args) => args.includes("+chat-messages-list"));
+    assert.ok(listCall);
+    assert.deepEqual(listCall.slice(listCall.indexOf("--order"), listCall.indexOf("--order") + 2), ["--order", "desc"]);
+    assert.deepEqual(listCall.slice(listCall.indexOf("--page-size"), listCall.indexOf("--page-size") + 2), ["--page-size", "20"]);
+    assert.ok(!listCall.includes("--start"));
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("syncs hotel check-in through one strict user-identity sheet batch and verifies cells", async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "qft-lark-hotel-sync-"));
+  const binary = path.join(dir, "lark-cli");
+  const logPath = path.join(dir, "calls.jsonl");
+  await writeFile(binary, [
+    "#!/usr/bin/env node",
+    "const fs = require('fs');",
+    `fs.appendFileSync(${JSON.stringify(logPath)}, JSON.stringify(process.argv.slice(2)) + "\\n");`,
+    "const args = process.argv.slice(2);",
+    "const range = args.includes('--range') ? args[args.indexOf('--range') + 1] : '';",
+    "let data = { ok: true };",
+    "if (range === 'A2:O80') { const v = Array(15).fill(''); v[0] = '张三'; v[6] = '110101199001011234'; v[14] = 'L'; data = { data: { annotated_csv: '[row=2] ' + v.join(','), col_indices: 'ABCDEFGHIJKLMNO'.split(''), row_indices: [2] } }; }",
+    "else if (range === 'A1:N50') { const v = Array(14).fill(''); v[1] = '张三'; v[5] = '110101199001011234'; data = { data: { annotated_csv: '[row=5] ' + v.join(','), col_indices: 'ABCDEFGHIJKLMN'.split(''), row_indices: [5] } }; }",
+    "else if (range === 'B2:B2') data = { data: { annotated_csv: '[row=2] 已签到', col_indices: ['B'], row_indices: [2] } };",
+    "else if (range === 'C5:C5') data = { data: { annotated_csv: '[row=5] 已签到', col_indices: ['C'], row_indices: [5] } };",
+    "else if (range === 'N5:N5') data = { data: { annotated_csv: '[row=5] 308', col_indices: ['N'], row_indices: [5] } };",
+    "process.stdout.write(JSON.stringify(data));",
+    ""
+  ].join("\n"));
+  await chmod(binary, 0o755);
+  try {
+    const result = await syncLarkHotelCheckin({ ...bot, id: "hotel-sync", cliPath: binary }, {
+      spreadsheetToken: "Qufis4XYOh1MNrtgDOIcYnuNnyb",
+      config: {
+        registration: { sheetId: "b2db95", range: "A2:O80", nameColumn: "A", statusColumn: "B", idColumn: "G", sizeColumn: "O" },
+        room: { sheetId: "mODdYl", range: "A1:N50", guest1NameColumn: "B", guest1StatusColumn: "C", guest1IdColumn: "F", guest2NameColumn: "G", guest2StatusColumn: "H", guest2IdColumn: "K", actualRoomColumn: "N" },
+        statusValue: "已签到"
+      },
+      guests: [{ idNumber: "110101199001011234", roomNumber: "308" }]
+    }) as { guests: Array<{ clothingSize: string }>; writes: unknown[] };
+    assert.equal(result.guests[0].clothingSize, "L");
+    assert.equal(result.writes.length, 3);
+    const calls = (await readFile(logPath, "utf8")).trim().split("\n").map((line) => JSON.parse(line) as string[]);
+    const batches = calls.filter((args) => args.includes("+batch-update"));
+    assert.equal(batches.length, 2);
+    assert.ok(batches.every((args) => args.includes("user")));
+    assert.ok(batches.some((args) => args.includes("--dry-run")));
+    assert.ok(batches.some((args) => args.includes("--yes")));
+    assert.ok(batches.every((args) => !args.includes("--continue-on-error")));
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

@@ -1,0 +1,4 @@
+interface:
+  display_name: "QuarkfanTools ARM64 Release"
+  short_description: "Build and verify a Single arm64 release"
+  default_prompt: "Release the current QuarkfanTools-Single arm64 version, validate the DMG, and report checksums."

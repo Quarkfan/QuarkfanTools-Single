@@ -1,4 +1,5 @@
-import { access, cp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { access, cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { appsRoot, builtinAppsRoot } from "./paths.js";
 import type { CustomAppDiagnostic, CustomAppPreview, CustomAppSummary } from "./types.js";
@@ -11,6 +12,7 @@ export async function discoverCustomApps(): Promise<CustomAppSummary[]> {
   await appendDiscoveredCustomApps(apps, seen, builtinAppsRoot(), "builtin", false);
   await mkdir(appsRoot(), { recursive: true });
   await appendDiscoveredCustomApps(apps, seen, appsRoot(), "local", true);
+  appendBuiltinTemplateUpgrades(apps);
   return apps.sort((a, b) => a.name.localeCompare(b.name));
 }
 
@@ -126,9 +128,25 @@ export async function copyCustomAppTemplate(id: string, newId: string): Promise<
   manifest.id = cleanNewId;
   manifest.name = `${stringValue(manifest.name) || source.name} 副本`;
   await writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
-  await writeLifecycle(target, "installed");
+  await writeLifecycle(target, "installed", undefined, source.source === "builtin"
+    ? { id: source.id, version: source.version }
+    : source.lifecycle?.templateOrigin);
   await readCustomApp(target, "local");
   return target;
+}
+
+export async function applyCustomAppUpgrade(id: string, upgradeId: string): Promise<string> {
+  const app = (await discoverCustomApps()).find((item) => item.id === id);
+  if (!app || app.source !== "local") throw new Error("只能升级已安装的本地自定义应用");
+  const upgrade = app.availableUpgrades?.find((item) => item.id === upgradeId);
+  if (!upgrade) throw new Error("该自定义应用当前没有可应用的内置升级");
+  const templateId = upgrade.kind === "builtin-template"
+    ? app.lifecycle?.templateOrigin?.id
+    : "template.hotel-checkin";
+  if (!templateId) throw new Error("缺少内置模板来源，已停止升级");
+  const template = (await discoverCustomApps()).find((item) => item.source === "builtin" && item.id === templateId);
+  if (!template) throw new Error(`内置模板 ${templateId} 不存在，已停止升级`);
+  return applyBuiltinTemplateUpgrade(app, template);
 }
 
 async function readCustomApp(appDir: string, source: CustomAppSummary["source"]): Promise<CustomAppSummary> {
@@ -151,7 +169,12 @@ async function readCustomApp(appDir: string, source: CustomAppSummary["source"])
   }
   const capabilitiesRaw = objectValue(manifest.capabilities);
   const permissionsRaw = objectValue(manifest.permissions);
+  const contextPolicyRaw = objectValue(manifest.contextPolicy);
+  const recentImagesRaw = objectValue(contextPolicyRaw.recentImages);
   const desktopAutomationRaw = objectValue(permissionsRaw.desktopAutomation);
+  const legacyHotelCheckin = source === "local"
+    && Object.keys(objectValue(manifest.hotelCheckin)).length > 0
+    && permissionsRaw.commandApproval !== "direct";
   const entry = {
     type: entryType as CustomAppSummary["entry"]["type"],
     command,
@@ -167,12 +190,21 @@ async function readCustomApp(appDir: string, source: CustomAppSummary["source"])
     network: booleanValue(permissionsRaw.network),
     filesystem: arrayStrings(permissionsRaw.filesystem),
     requiresOwnerApproval: booleanValue(permissionsRaw.requiresOwnerApproval),
+    commandApproval: permissionsRaw.commandApproval === "direct" ? "direct" as const : "policy" as const,
     desktopAutomation: {
       screenCapture: booleanValue(desktopAutomationRaw.screenCapture),
       accessibility: booleanValue(desktopAutomationRaw.accessibility),
       clipboard: booleanValue(desktopAutomationRaw.clipboard),
       keyboardInput: booleanValue(desktopAutomationRaw.keyboardInput),
       autoSend: booleanValue(desktopAutomationRaw.autoSend)
+    }
+  };
+  const contextPolicy = {
+    recentImages: {
+      enabled: booleanValue(recentImagesRaw.enabled),
+      maxMessages: Math.max(1, Math.min(50, Number(recentImagesRaw.maxMessages) || 20)),
+      sameSender: recentImagesRaw.sameSender !== false,
+      beforeTrigger: recentImagesRaw.beforeTrigger !== false
     }
   };
   const lifecycle = await readLifecycle(appDir);
@@ -186,7 +218,14 @@ async function readCustomApp(appDir: string, source: CustomAppSummary["source"])
     entry,
     capabilities,
     permissions,
+    contextPolicy,
     lifecycle,
+    availableUpgrades: legacyHotelCheckin ? [{
+      id: "hotel-checkin-direct-command",
+      kind: "compatibility",
+      title: "签到命令直接执行",
+      description: "取消每次签到前的 Owner 确认，保留现有表格、Sheet 和列映射配置。"
+    }] : [],
     diagnostics: customAppDiagnostics({ entry, capabilities, permissions })
   };
 }
@@ -210,6 +249,9 @@ function customAppDiagnostics(app: Pick<CustomAppSummary, "entry" | "capabilitie
   }
   if (app.permissions.network && !app.permissions.requiresOwnerApproval) {
     diagnostics.push({ status: "warn", message: "声明网络权限的应用建议开启 Owner 审批" });
+  }
+  if (app.permissions.commandApproval === "direct" && app.permissions.requiresOwnerApproval) {
+    diagnostics.push({ status: "warn", message: "requiresOwnerApproval=true 优先于 commandApproval=direct，命令仍会要求 Owner 审批" });
   }
   const desktop = app.permissions.desktopAutomation;
   if (desktop && (desktop.screenCapture || desktop.accessibility || desktop.clipboard || desktop.keyboardInput)) {
@@ -265,18 +307,108 @@ async function readLifecycle(appDir: string): Promise<NonNullable<CustomAppSumma
   return {
     installedAt: typeof lifecycle.installedAt === "string" ? lifecycle.installedAt : undefined,
     updatedAt: typeof lifecycle.updatedAt === "string" ? lifecycle.updatedAt : undefined,
-    status: lifecycle.status === "installed" || lifecycle.status === "upgraded" ? lifecycle.status : "legacy"
+    status: lifecycle.status === "installed" || lifecycle.status === "upgraded" ? lifecycle.status : "legacy",
+    templateOrigin: lifecycle.templateOrigin
+      && typeof lifecycle.templateOrigin.id === "string"
+      && typeof lifecycle.templateOrigin.version === "string"
+      ? { id: lifecycle.templateOrigin.id, version: lifecycle.templateOrigin.version }
+      : undefined
   };
 }
 
-async function writeLifecycle(appDir: string, status: "installed" | "upgraded", installedAt?: string): Promise<void> {
+async function writeLifecycle(
+  appDir: string,
+  status: "installed" | "upgraded",
+  installedAt?: string,
+  templateOrigin?: NonNullable<CustomAppSummary["lifecycle"]>["templateOrigin"]
+): Promise<void> {
   const existing: NonNullable<CustomAppSummary["lifecycle"]> = await readLifecycle(appDir).catch(() => ({ status: "legacy" as const }));
   const now = new Date().toISOString();
   await writeFile(path.join(appDir, ".qft-app-state.json"), `${JSON.stringify({
     installedAt: installedAt ?? existing.installedAt ?? now,
     updatedAt: now,
-    status
+    status,
+    templateOrigin: templateOrigin ?? existing.templateOrigin
   }, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+}
+
+function appendBuiltinTemplateUpgrades(apps: CustomAppSummary[]): void {
+  const templates = new Map(apps.filter((app) => app.source === "builtin").map((app) => [app.id, app]));
+  for (const app of apps) {
+    const origin = app.source === "local" ? app.lifecycle?.templateOrigin : undefined;
+    const template = origin ? templates.get(origin.id) : undefined;
+    if (!origin || !template || compareVersions(template.version, origin.version) <= 0) continue;
+    app.availableUpgrades = [...(app.availableUpgrades ?? []), {
+      id: `builtin-template:${template.id}:${template.version}`,
+      kind: "builtin-template",
+      title: `${template.name} ${template.version}`,
+      description: `从内置模板 ${origin.version} 升级到 ${template.version}；保留应用 ID、名称和业务配置。`,
+      fromVersion: origin.version,
+      toVersion: template.version
+    }];
+  }
+}
+
+async function applyBuiltinTemplateUpgrade(app: CustomAppSummary, template: CustomAppSummary): Promise<string> {
+  const backupRoot = await mkdtemp(path.join(os.tmpdir(), "qft-app-upgrade-"));
+  const backup = path.join(backupRoot, app.id);
+  await cp(app.path, backup, { recursive: true });
+  try {
+    const localManifest = JSON.parse(await readFile(path.join(app.path, "app.json"), "utf8")) as RawManifest;
+    const templateManifest = JSON.parse(await readFile(path.join(template.path, "app.json"), "utf8")) as RawManifest;
+    const mergedManifest = mergeTemplateManifest(templateManifest, localManifest);
+    await cp(template.path, app.path, {
+      recursive: true,
+      force: true,
+      filter: (source) => path.basename(source) !== "app.json" && path.basename(source) !== ".qft-app-state.json"
+    });
+    await writeFile(path.join(app.path, "app.json"), `${JSON.stringify(mergedManifest, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+    await writeLifecycle(app.path, "upgraded", app.lifecycle?.installedAt, { id: template.id, version: template.version });
+    await readCustomApp(app.path, "local");
+    return app.path;
+  } catch (error) {
+    await rm(app.path, { recursive: true, force: true });
+    await cp(backup, app.path, { recursive: true });
+    throw error;
+  } finally {
+    await rm(backupRoot, { recursive: true, force: true });
+  }
+}
+
+function mergeTemplateManifest(template: RawManifest, local: RawManifest): RawManifest {
+  const platformKeys = new Set(["id", "name", "description", "version", "entry", "capabilities", "permissions", "contextPolicy"]);
+  const businessConfig = Object.fromEntries(Object.entries(local).filter(([key]) => !platformKeys.has(key)));
+  const merged = deepMerge(template, businessConfig);
+  merged.id = local.id;
+  merged.name = local.name;
+  merged.permissions = deepMerge(objectValue(template.permissions), objectValue(local.permissions));
+  merged.contextPolicy = deepMerge(objectValue(template.contextPolicy), objectValue(local.contextPolicy));
+  return merged;
+}
+
+function deepMerge(base: RawManifest, override: RawManifest): RawManifest {
+  const result: RawManifest = { ...base };
+  for (const [key, value] of Object.entries(override)) {
+    const current = result[key];
+    result[key] = isPlainObject(current) && isPlainObject(value)
+      ? deepMerge(current, value)
+      : value;
+  }
+  return result;
+}
+
+function isPlainObject(value: unknown): value is RawManifest {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function compareVersions(left: string, right: string): number {
+  const parse = (value: string) => value.split(/[.+-]/).slice(0, 3).map((part) => Number(part) || 0);
+  const a = parse(left);
+  const b = parse(right);
+  for (let index = 0; index < 3; index += 1) {
+    if ((a[index] ?? 0) !== (b[index] ?? 0)) return (a[index] ?? 0) - (b[index] ?? 0);
+  }
+  return 0;
 }
 
 async function listFiles(root: string, current: string): Promise<string[]> {

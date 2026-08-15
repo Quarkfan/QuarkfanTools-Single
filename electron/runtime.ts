@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events";
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { loadConfig } from "./config.js";
 import { runClaude, type ClaudeSuiteContext } from "./claude.js";
@@ -22,6 +22,7 @@ import { addDeferredTask, continueTaskId, getDeferredTask, parseDeferredTask, up
 import { parseLarkCachedFileRequest } from "./lark-cached-file-protocol.js";
 import { cacheMessageResources } from "./file-cache.js";
 import { commandHelpText, commandPrompt, findCommandBinding, parseSlashCommand } from "./commands.js";
+import { matchFastWorkflow, renderFastWorkflowTemplate } from "./fast-workflows.js";
 import { botCapabilityRefs, resolveBotCapabilities } from "./capabilities.js";
 import { capabilityOwnerApprovalReason } from "./capability-approval.js";
 import { BROWSER_AGENT_CAPABILITY_ID, browserAgentApprovalCheckpoint, browserAgentApprovalContinuationTask, browserAgentApprovalOwnerSummary, browserAgentHeadlessFallbackTask, browserAgentOwnerSummary, browserAgentRequiresOwnerApproval, browserAgentResultLooksLikeManualAuthWait, browserAgentUserExplicitlyAllowsVisibleBrowser, browserAgentUsesVisibleBrowser, runBrowserAgentTask } from "./browser-agent.js";
@@ -36,7 +37,7 @@ import { maskAppId, runningBotWithSameAppId } from "./bot-identity.js";
 import { selectLarkMessageTarget } from "./lark-message-router.js";
 import { hasProcessedMessage, markProcessedMessage } from "./runtime-dedupe.js";
 import { hasCompleteModelProvider, hasMultimodalModelProvider } from "./model-providers.js";
-import type { AppConfig, BotConfig, BrowserAgentAuthenticationFlow, BrowserAgentTaskRequest, BrowserAgentTaskResult, ChatMessage, CustomAppDeliveryRequest, CustomAppSummary, ImProviderId, LarkBotIdentity, RuntimeSnapshot, ScheduledTask, SessionTranscriptEvent, SkillSummary, SuiteSummary } from "./types.js";
+import type { AppConfig, BotConfig, BrowserAgentAuthenticationFlow, BrowserAgentTaskRequest, BrowserAgentTaskResult, ChatMessage, ChatMessageResource, CustomAppDeliveryRequest, CustomAppSummary, ImProviderId, LarkBotIdentity, LocalBotChatAttachmentInput, LocalBotChatResult, RuntimeSnapshot, ScheduledTask, SessionTranscriptEvent, SkillSummary, SuiteSummary } from "./types.js";
 
 function isContextualNoReply(text: string): boolean {
   return /^QFT_NO_REPLY\b/i.test(text.trim());
@@ -175,6 +176,7 @@ export class QuarkfanToolsRuntime extends EventEmitter {
   private sessionStore = new SessionStore();
   private conversationTasks = new Map<string, Promise<void>>();
   private browserAgentRuns = new Map<string, Promise<void>>();
+  private localReplyCaptures = new Map<string, string[]>();
   private reconnectTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private scheduledTaskTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private browserAgentRenewalTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -300,6 +302,68 @@ export class QuarkfanToolsRuntime extends EventEmitter {
     this.botIdentities.clear();
     await this.logger.write("info", "QuarkfanTools 已停止");
     this.emitSnapshot();
+  }
+
+  async sendLocalBotMessage(botId: string, text: string, attachments: LocalBotChatAttachmentInput[] = []): Promise<LocalBotChatResult> {
+    const bot = this.config.bots.find((item) => item.id === botId);
+    if (!bot) throw new Error("机器人不存在");
+    const trimmed = text.trim();
+    const selectedAttachments = Array.isArray(attachments) ? attachments : [];
+    if (!trimmed && selectedAttachments.length === 0) throw new Error("消息不能为空");
+    const now = new Date().toISOString();
+    const messageId = `local-chat-${randomUUID()}`;
+    const conversation = "local:direct";
+    const resourcesDir = path.join(stateRoot(), "bots", bot.id, "messages", messageId, "attachments");
+    const resources = await this.prepareLocalBotChatAttachments(selectedAttachments, resourcesDir);
+    const message: ChatMessage = {
+      eventId: messageId,
+      messageId,
+      chatId: conversation,
+      chatType: "local",
+      senderId: "local-user",
+      messageType: "text",
+      text: trimmed || "请分析这些本地附件。",
+      resources,
+      createdAt: now,
+      receivedAt: now,
+      sourceAppId: "local-bot-chat",
+      raw: { source: "local-bot-chat", attachments: resources.map((resource) => ({ key: resource.key, type: resource.type, name: resource.name })) }
+    };
+    this.localReplyCaptures.set(messageId, []);
+    try {
+      await this.runWithTaskSlot(bot, message, true);
+      return {
+        botId,
+        conversationKey: conversation,
+        messageId,
+        replies: this.localReplyCaptures.get(messageId) ?? []
+      };
+    } finally {
+      this.localReplyCaptures.delete(messageId);
+    }
+  }
+
+  private async prepareLocalBotChatAttachments(attachments: LocalBotChatAttachmentInput[], outputDir: string): Promise<ChatMessageResource[]> {
+    const prepared: ChatMessageResource[] = [];
+    await mkdir(outputDir, { recursive: true });
+    for (const [index, attachment] of attachments.slice(0, 12).entries()) {
+      const source = String(attachment?.path ?? "");
+      if (!source) continue;
+      const info = await stat(source).catch(() => null);
+      if (!info?.isFile()) continue;
+      if (info.size > 200 * 1024 * 1024) throw new Error(`附件超过 200MB：${path.basename(source)}`);
+      const originalName = String(attachment.name || path.basename(source)).trim() || `attachment-${index + 1}`;
+      const safeName = originalName.replace(/[/:\\]/g, "_");
+      const target = path.join(outputDir, `${index + 1}-${safeName}`);
+      await copyFile(source, target);
+      prepared.push({
+        key: `local-${index + 1}-${randomUUID().slice(0, 8)}`,
+        type: attachment.type === "image" || /\.(png|jpe?g|webp|gif|bmp|heic|heif)$/i.test(safeName) ? "image" : "file",
+        name: safeName,
+        localPath: target
+      });
+    }
+    return prepared;
   }
 
   async recoverEventStreams(reason: string): Promise<void> {
@@ -673,7 +737,7 @@ export class QuarkfanToolsRuntime extends EventEmitter {
     const delay = eventDelayMs(message);
     await this.logger.write(
       "info",
-      "收到飞书消息",
+      message.sourceAppId === "local-bot-chat" ? "收到本地直聊消息" : "收到飞书消息",
       `${delay === null ? "" : `投递延迟 ${formatDelay(delay)} / `}${message.text}`,
       bot.id
     );
@@ -874,6 +938,48 @@ export class QuarkfanToolsRuntime extends EventEmitter {
         await this.logger.write("warn", "下载飞书消息资源失败，继续处理文本内容", String(error), bot.id);
       }
       timings.push(`资源 ${formatDelay(Date.now() - resourceStartedAt)}`);
+      const fastMatch = matchFastWorkflow(this.config.fastWorkflows, bot, enrichedMessage);
+      if (fastMatch.status === "ambiguous") {
+        const names = fastMatch.workflows.map((workflow) => workflow.name).join("、");
+        await this.replyToMessage(bot, message.messageId, `检测到多个高速工作流同时匹配（${names}）。请使用明确的 /命令，或请管理员调整路由优先级。`);
+        await this.logger.write("warn", "高速工作流路由冲突，已停止执行", names, bot.id);
+        return;
+      }
+      if (fastMatch.status === "matched") {
+        const { workflow } = fastMatch;
+        if (workflow.action.type === "reply") {
+          const reply = renderFastWorkflowTemplate(workflow.action.replyTemplate ?? "", {
+            botName: bot.name,
+            workflowName: workflow.name,
+            messageText: enrichedMessage.text,
+            commandArgs: fastMatch.commandArgs,
+            resourceCount: enrichedMessage.resources.length
+          });
+          await this.replyToMessage(bot, message.messageId, reply);
+          await this.copyFinalReplyToDeliveryRoutes(bot, reply);
+          pushSessionEvent({ type: "reply", title: `高速工作流：${workflow.name}`, body: reply });
+          await this.logger.write("success", "高速工作流已模板回复", `${workflow.id} / ${fastMatch.trigger}`, bot.id);
+          return;
+        }
+        const commandResult = await this.executeCommand(bot, {
+          conversationKey: key,
+          commandName: workflow.action.commandName ?? "",
+          args: fastMatch.commandArgs || enrichedMessage.text,
+          messageId: message.messageId,
+          originalUserText,
+          baseMessage: enrichedMessage,
+          botSkills,
+          botCapabilities,
+          botCapabilityPolicies,
+          replyMode: "reply",
+          suiteContexts: botSuiteContexts,
+          sessionEvents
+        });
+        if (commandResult.handled) {
+          await this.logger.write("success", "高速工作流已委派命令", `${workflow.id} -> /${workflow.action.commandName}`, bot.id);
+          return;
+        }
+      }
       const command = parseSlashCommand(enrichedMessage.text);
       if (command) {
         const commandResult = await this.executeCommand(bot, {
@@ -1075,6 +1181,11 @@ export class QuarkfanToolsRuntime extends EventEmitter {
   }
 
   private replyToMessage(bot: BotConfig, messageId: string, text: string): Promise<void> {
+    const localReplies = this.localReplyCaptures.get(messageId);
+    if (localReplies) {
+      localReplies.push(text);
+      return Promise.resolve();
+    }
     return imProviderForBot(bot).replyToMessage(bot, messageId, text);
   }
 
@@ -1101,6 +1212,7 @@ export class QuarkfanToolsRuntime extends EventEmitter {
   }
 
   private downloadMessageResources(bot: BotConfig, message: ChatMessage, outputDir: string): Promise<ChatMessage> {
+    if (message.sourceAppId === "local-bot-chat" || message.resources.length === 0) return Promise.resolve(message);
     return imProviderForBot(bot).downloadMessageResources(bot, message, outputDir);
   }
 
@@ -1285,7 +1397,7 @@ export class QuarkfanToolsRuntime extends EventEmitter {
     }
     if (task.target.type === "capability") {
       if (!task.target.capability) throw new Error(`定时任务 ${task.name} 缺少 capability 目标`);
-      const approvalReason = capabilityOwnerApprovalReason(task.target.capability, botCapabilityPolicies, this.customApps);
+      const approvalReason = capabilityOwnerApprovalReason(task.target.capability, botCapabilityPolicies, this.customApps, "scheduled");
       if (approvalReason) {
         await this.auditCapabilityUse(bot, {
           trigger: "scheduled",
@@ -1471,7 +1583,7 @@ export class QuarkfanToolsRuntime extends EventEmitter {
       }
       return { handled: true };
     }
-    const approvalReason = capabilityOwnerApprovalReason(binding.target.capability, options.botCapabilityPolicies, this.customApps);
+    const approvalReason = capabilityOwnerApprovalReason(binding.target.capability, options.botCapabilityPolicies, this.customApps, auditTrigger === "scheduled" ? "scheduled" : "command");
     if (approvalReason) {
       await this.auditCapabilityUse(bot, {
         trigger: auditTrigger,
@@ -1801,6 +1913,7 @@ export class QuarkfanToolsRuntime extends EventEmitter {
   }
 
   private async sendBrowserAgentLoginScreenshot(bot: BotConfig, messageId: string, result: BrowserAgentTaskResult, task?: BrowserAgentTaskRequest): Promise<boolean> {
+    if (this.localReplyCaptures.has(messageId)) return false;
     if (primaryProvider(bot) !== "lark") return false;
     if (!browserAgentResultNeedsLoginScreenshot(result, task)) return false;
     const screenshot = [...result.screenshots].reverse().find((item) => /\.(png|jpe?g|webp)$/i.test(item.path));
@@ -1816,6 +1929,7 @@ export class QuarkfanToolsRuntime extends EventEmitter {
   }
 
   private async sendBrowserAgentContinuationCard(bot: BotConfig, messageId: string, task: BrowserAgentTaskRequest, conversationKey?: string): Promise<boolean> {
+    if (this.localReplyCaptures.has(messageId)) return false;
     if (primaryProvider(bot) !== "lark") return false;
     try {
       await replyCardToMessage(bot, messageId, browserAgentContinuationCard(task, conversationKey));
@@ -1828,6 +1942,7 @@ export class QuarkfanToolsRuntime extends EventEmitter {
   }
 
   private async sendBrowserAgentSummaryVideo(bot: BotConfig, messageId: string, result: BrowserAgentTaskResult): Promise<boolean> {
+    if (this.localReplyCaptures.has(messageId)) return false;
     if (!result.summaryVideo) {
       await this.logger.write(
         result.screenshots.length > 0 ? "warn" : "info",

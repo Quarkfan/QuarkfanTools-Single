@@ -12,7 +12,7 @@ const app: CustomAppSummary = {
   source: "local",
   entry: { type: "node", command: "node", args: ["index.js"] },
   capabilities: { agentCallable: true, commandCallable: true, scheduledCallable: true, hasUi: false },
-  permissions: { network: false, filesystem: ["workspace"], requiresOwnerApproval: true }
+  permissions: { network: false, filesystem: ["workspace"], requiresOwnerApproval: true, commandApproval: "policy" }
 };
 
 test("requires owner approval when capability policy says so", () => {
@@ -40,4 +40,46 @@ test("does not require approval by default", () => {
     [app]
   );
   assert.equal(reason, "");
+});
+
+test("direct command apps bypass a legacy bot approval policy", () => {
+  const directApp: CustomAppSummary = {
+    ...app,
+    id: "hotel-checkin",
+    permissions: { ...app.permissions, requiresOwnerApproval: false, commandApproval: "direct" }
+  };
+  const reason = capabilityOwnerApprovalReason(
+    { kind: "app", id: "hotel-checkin" },
+    new Map([["app:hotel-checkin", { requireOwnerApproval: true }]]),
+    [directApp]
+  );
+  assert.equal(reason, "");
+});
+
+test("direct command apps do not bypass scheduled approval policy", () => {
+  const directApp: CustomAppSummary = {
+    ...app,
+    id: "hotel-checkin",
+    permissions: { ...app.permissions, requiresOwnerApproval: false, commandApproval: "direct" }
+  };
+  const reason = capabilityOwnerApprovalReason(
+    { kind: "app", id: "hotel-checkin" },
+    new Map([["app:hotel-checkin", { requireOwnerApproval: true }]]),
+    [directApp],
+    "scheduled"
+  );
+  assert.match(reason, /policy/);
+});
+
+test("manifest owner approval overrides direct command declaration", () => {
+  const contradictoryApp: CustomAppSummary = {
+    ...app,
+    permissions: { ...app.permissions, requiresOwnerApproval: true, commandApproval: "direct" }
+  };
+  const reason = capabilityOwnerApprovalReason(
+    { kind: "app", id: "risky-app" },
+    new Map(),
+    [contradictoryApp]
+  );
+  assert.match(reason, /自定义应用/);
 });
